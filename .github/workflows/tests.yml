@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main ]
     paths-ignore:
       - '**.md'
   pull_request:
@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Full matrix only on pushes to master; pull requests run one cell.
+        # Full matrix only on pushes to main; pull requests run one cell.
         # 3.8 and 3.9 are past end of life and current torch does not ship
         # wheels for them, so the project is tested on 3.10 and newer.
         os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') || fromJSON('["ubuntu-latest"]') }}

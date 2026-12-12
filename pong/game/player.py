@@ -1,9 +1,7 @@
 """Player-controlled paddle."""
 
-from typing import Tuple
-
-from .block import Block
 from ..constants import PLAYER_ACCELERATION, PLAYER_DECELERATION, PLAYER_MAX_SPEED
+from .block import Block
 
 
 class Player(Block):
@@ -12,7 +10,7 @@ class Player(Block):
     def __init__(
         self,
         path: str,
-        screen_size: Tuple[int, int],
+        screen_size: tuple[int, int],
         offset: int,
         x_pos: int,
         y_pos: int,
@@ -45,7 +43,7 @@ class Player(Block):
             if self.velocity > 0:
                 self.velocity = 0
 
-    def _is_at_boundary(self) -> Tuple[bool, bool]:
+    def _is_at_boundary(self) -> tuple[bool, bool]:
         """Check if paddle is at top or bottom boundary.
 
         Returns:

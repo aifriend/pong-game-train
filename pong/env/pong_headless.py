@@ -5,13 +5,13 @@ Pure Python implementation without pygame for fast headless training.
 The same trajectory and rebound model is shared with the graphical game.
 """
 
-from enum import Enum
 from dataclasses import dataclass
-from typing import List, Optional, Tuple, Dict, Any
+from enum import Enum
+from typing import Any
 
 import gymnasium as gym
-from gymnasium import spaces
 import numpy as np
+from gymnasium import spaces
 
 from pong.game.physics import bounce_velocity, predict_intercept
 
@@ -51,7 +51,7 @@ class GameConfig:
     ball_max_speed_mult: float = 3.0
     max_bounce_angle: float = 60.0
     paddle_spin_angle: float = 12.0
-    obs_features: Tuple[str, ...] = ()
+    obs_features: tuple[str, ...] = ()
 
 
 class PongHeadlessEnv(gym.Env):
@@ -72,14 +72,14 @@ class PongHeadlessEnv(gym.Env):
 
     def __init__(
         self,
-        render_mode: Optional[str] = None,
+        render_mode: str | None = None,
         ball_speed_multiplier: float = 1.0,
         opponent_type: OpponentType = OpponentType.NORMAL_AI,
         agent_controlled_opponent: bool = False,
-        max_score: Optional[int] = None,
-        max_steps: Optional[int] = None,
-        config: Optional[GameConfig] = None,
-        obs_features: Optional[List[str]] = None,
+        max_score: int | None = None,
+        max_steps: int | None = None,
+        config: GameConfig | None = None,
+        obs_features: list[str] | None = None,
     ):
         """Initialize the headless Pong environment."""
         super().__init__()
@@ -116,7 +116,7 @@ class PongHeadlessEnv(gym.Env):
         self._reset_metrics()
         self._opponent_action = 0
 
-    def _get_opponent_config(self) -> Tuple[float, float]:
+    def _get_opponent_config(self) -> tuple[float, float]:
         """Return opponent speed multiplier and movement dead zone."""
         configs = {
             OpponentType.SLOW_AI: (0.40, 35.0),
@@ -159,9 +159,9 @@ class PongHeadlessEnv(gym.Env):
     def reset(
         self,
         *,
-        seed: Optional[int] = None,
-        options: Optional[Dict[str, Any]] = None,
-    ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        seed: int | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> tuple[np.ndarray, dict[str, Any]]:
         """Reset the environment for a new episode."""
         super().reset(seed=seed)
         self._initialize_game_state()
@@ -239,7 +239,7 @@ class PongHeadlessEnv(gym.Env):
             )
         raise ValueError(f"Unknown obs feature: {name}")
 
-    def _get_info(self) -> Dict[str, Any]:
+    def _get_info(self) -> dict[str, Any]:
         """Get info dict with game metrics."""
         total_shots = self._hits + self._misses
         avg_rally = (
@@ -259,7 +259,7 @@ class PongHeadlessEnv(gym.Env):
             "misses": self._misses,
         }
 
-    def step(self, action: int) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
+    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         """Take one fixed-duration simulation step."""
         c = self.config
         self._steps += 1

@@ -4,9 +4,10 @@ Gymnasium wrappers for Pong environment.
 Provides reward shaping wrappers for different training objectives.
 """
 
+from typing import TYPE_CHECKING, Any, Union
+
 import gymnasium as gym
 import numpy as np
-from typing import TYPE_CHECKING, Tuple, Dict, Any, Union
 
 # Fallback court aspect ratio (screen_width / screen_height) for the rare case
 # where the wrapped environment exposes no GameConfig. It matches the default
@@ -90,7 +91,7 @@ class WinFocusedRewardWrapper(gym.Wrapper):
         self._prev_ball_x = 0.5
         self._ball_approaching = False  # Ball moving toward player
 
-    def reset(self, **kwargs) -> Tuple[np.ndarray, Dict[str, Any]]:
+    def reset(self, **kwargs) -> tuple[np.ndarray, dict[str, Any]]:
         """Reset environment and tracking state."""
         obs, info = self.env.reset(**kwargs)
 
@@ -145,7 +146,7 @@ class WinFocusedRewardWrapper(gym.Wrapper):
 
         return np.clip(predicted_y, 0, 1)
 
-    def step(self, action: int) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
+    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         """Take a step and compute reward with offensive focus."""
         obs, _, terminated, truncated, info = self.env.step(action)
 
@@ -258,7 +259,7 @@ class NormalizedRewardWrapper(gym.Wrapper):
         super().__init__(env)
         self.scale = scale
 
-    def step(self, action: int) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
+    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         """Take step and scale reward."""
         obs, reward, terminated, truncated, info = self.env.step(action)
         return obs, reward * self.scale, terminated, truncated, info
@@ -279,7 +280,7 @@ class EpisodeStatsWrapper(gym.Wrapper):
         self._points_scored = 0
         self._points_lost = 0
 
-    def reset(self, **kwargs) -> Tuple[np.ndarray, Dict[str, Any]]:
+    def reset(self, **kwargs) -> tuple[np.ndarray, dict[str, Any]]:
         """Reset environment and stats."""
         obs, info = self.env.reset(**kwargs)
         self._episode_reward = 0.0
@@ -288,7 +289,7 @@ class EpisodeStatsWrapper(gym.Wrapper):
         self._points_lost = 0
         return obs, info
 
-    def step(self, action: int) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
+    def step(self, action: int) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         """Track stats on each step."""
         obs, reward, terminated, truncated, info = self.env.step(action)
 
@@ -348,7 +349,7 @@ def make_ppo_env(
     Returns:
         Wrapped Pong environment
     """
-    from pong.env.pong_headless import PongHeadlessEnv, OpponentType
+    from pong.env.pong_headless import OpponentType, PongHeadlessEnv
 
     # Map string to OpponentType
     opponent_mapping = {

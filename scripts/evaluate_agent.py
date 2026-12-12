@@ -17,18 +17,20 @@ Usage:
 """
 
 import argparse
-import numpy as np
 import sys
 from pathlib import Path
-from typing import Dict, Tuple, Any
+from typing import Any
+
+import numpy as np
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from pong.env.pong_headless import PongHeadlessEnv, OpponentType
 from stable_baselines3 import PPO
+
+from pong.env.pong_headless import OpponentType, PongHeadlessEnv
 
 # Master-level benchmarks
 BENCHMARKS = {
@@ -71,7 +73,7 @@ def evaluate_against_opponent(
     n_episodes: int = 20,
     ball_speed: float = 1.0,
     verbose: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Evaluate model against a specific opponent type.
 
@@ -187,7 +189,7 @@ def run_full_evaluation(
     model,
     n_episodes: int = 20,
     verbose: bool = True,
-) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+) -> tuple[dict[str, dict[str, Any]], bool]:
     """
     Run full evaluation against all opponent types.
 

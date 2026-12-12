@@ -1,21 +1,20 @@
 """Game manager for handling game state and rendering."""
 
 import pygame
-from typing import Tuple
 
-from .point import Point
 from ..constants import (
-    BG_COLOR,
     ACCENT_COLOR,
-    FONT_PATH,
+    BG_COLOR,
     FALLBACK_FONT,
+    FONT_PATH,
     FONT_SIZE_BASIC,
     FONT_SIZE_SCORE,
-    SCORE_RESOLUTION,
     OPPONENT_SCORE_X_MULTIPLIER,
     PLAYER_SCORE_X_MULTIPLIER,
+    SCORE_RESOLUTION,
     SCORE_Y_MULTIPLIER,
 )
+from .point import Point
 
 
 class GameManager:
@@ -23,7 +22,7 @@ class GameManager:
 
     def __init__(
         self,
-        screen_size: Tuple[int, int],
+        screen_size: tuple[int, int],
         offset: int,
         ball_group: pygame.sprite.GroupSingle,
         paddle_group: pygame.sprite.Group,
@@ -87,9 +86,9 @@ class GameManager:
     @staticmethod
     def draw_dashed_line(
         surf: pygame.Surface,
-        color: Tuple[int, int, int],
-        start_pos: Tuple[int, int],
-        end_pos: Tuple[int, int],
+        color: tuple[int, int, int],
+        start_pos: tuple[int, int],
+        end_pos: tuple[int, int],
         width: int = 20,
         dash_length: int = 10,
     ) -> None:

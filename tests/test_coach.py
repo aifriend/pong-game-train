@@ -5,14 +5,14 @@ load the NeoHorse model.
 """
 
 import json
-import pytest
-
 from pathlib import Path
+
+import pytest
 
 from pong.coach.apply import apply_proposal
 from pong.coach.engine import MockBackend
 from pong.coach.propose import _adjust_value, derive_changes, run_proposal
-from pong.env.pong_headless import PongHeadlessEnv, SUPPORTED_OBS_FEATURES
+from pong.env.pong_headless import SUPPORTED_OBS_FEATURES, PongHeadlessEnv
 from scripts.train_ppo_curriculum import apply_overrides
 
 # --- helpers ---------------------------------------------------------------

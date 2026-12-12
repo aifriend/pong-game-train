@@ -19,7 +19,6 @@ Examples:
 import argparse
 import sys
 from pathlib import Path
-from typing import Optional
 
 project_root = Path(__file__).parent.parent
 if str(project_root) not in sys.path:
@@ -37,7 +36,7 @@ OVERRIDES_PATH = project_root / "coach" / "overrides.json"
 PROPOSALS_DIR = project_root / "coach" / "proposals"
 
 
-def _parse_obs_features(raw: Optional[str]):
+def _parse_obs_features(raw: str | None):
     if not raw:
         return None
     return [f.strip() for f in raw.split(",") if f.strip()]

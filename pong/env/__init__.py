@@ -7,9 +7,9 @@ Contains gymnasium-compatible Pong environments:
 """
 
 from .pong_headless import (
-    PongHeadlessEnv,
-    OpponentType,
     GameConfig,
+    OpponentType,
+    PongHeadlessEnv,
     register_headless_env,
 )
 

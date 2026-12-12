@@ -10,21 +10,21 @@ Later proposals overwrite the same keys; keys they do not mention are kept.
 
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from scripts.train_ppo_curriculum import OVERRIDABLE_KEYS
 
 DEFAULT_OVERRIDES_PATH = Path("coach/overrides.json")
 
 
-def load_proposal(path: Path) -> Dict[str, Any]:
+def load_proposal(path: Path) -> dict[str, Any]:
     proposal = json.loads(Path(path).read_text())
     if "overrides" not in proposal:
         raise ValueError(f"Proposal {path} has no 'overrides' section")
     return proposal
 
 
-def validate_overrides(overrides: Dict[str, Any]) -> None:
+def validate_overrides(overrides: dict[str, Any]) -> None:
     """Reject proposals whose overrides touch keys the trainer does not honor."""
     for phase, values in overrides.get("phases", {}).items():
         unknown = set(values) - OVERRIDABLE_KEYS
@@ -38,7 +38,7 @@ def validate_overrides(overrides: Dict[str, Any]) -> None:
 def apply_proposal(
     proposal_path: Path,
     overrides_path: Path = DEFAULT_OVERRIDES_PATH,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Merge a proposal's overrides into the active overrides file and return the
     merged document with provenance metadata.
@@ -64,7 +64,7 @@ def apply_proposal(
     return existing
 
 
-def format_overrides(overrides: Dict[str, Any]) -> str:
+def format_overrides(overrides: dict[str, Any]) -> str:
     """Human-readable rendering of the active overrides."""
     lines = []
     for phase, values in sorted(

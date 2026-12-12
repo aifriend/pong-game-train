@@ -20,7 +20,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 DEFAULT_WORKER_VENV = ".venv-neohorse"
 
@@ -33,8 +33,8 @@ class NeoHorseBackend:
     def __init__(
         self,
         model_dir: str,
-        device: Optional[str] = None,
-        worker_python: Optional[str] = None,
+        device: str | None = None,
+        worker_python: str | None = None,
     ):
         if worker_python is None:
             default = (
@@ -52,7 +52,7 @@ class NeoHorseBackend:
         self.worker_python = worker_python
         self.model_dir = model_dir
         self.device = device  # None = let the worker auto-detect (mps > cuda > cpu)
-        self._proc: Optional[subprocess.Popen] = None
+        self._proc: subprocess.Popen | None = None
 
     def _ensure_worker(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
@@ -82,12 +82,14 @@ class NeoHorseBackend:
         try:
             status = json.loads(ready)
         except json.JSONDecodeError:
-            raise RuntimeError(f"NeoHorse worker sent a malformed banner: {ready!r}")
+            raise RuntimeError(
+                f"NeoHorse worker sent a malformed banner: {ready!r}"
+            ) from None
         if "error" in status:
             raise RuntimeError(f"NeoHorse worker failed to load: {status['error']}")
         self.device = status.get("device", self.device)
 
-    def predict(self, state: str, questions: Dict[str, Any]) -> Dict[str, Any]:
+    def predict(self, state: str, questions: dict[str, Any]) -> dict[str, Any]:
         self._ensure_worker()
         assert self._proc is not None
 
@@ -100,7 +102,7 @@ class NeoHorseBackend:
             self.close()
             raise RuntimeError(
                 f"NeoHorse worker died before the request could be sent: {e}"
-            )
+            ) from e
 
         line = self._proc.stdout.readline()
         if not line:
@@ -140,8 +142,8 @@ class MockBackend:
 
     name = "mock"
 
-    def predict(self, state: str, questions: Dict[str, Any]) -> Dict[str, Any]:
-        answers: Dict[str, Any] = {}
+    def predict(self, state: str, questions: dict[str, Any]) -> dict[str, Any]:
+        answers: dict[str, Any] = {}
         for qid, question in questions.items():
             qtype = question["type"]
             if qtype == "noul":

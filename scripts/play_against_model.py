@@ -21,7 +21,7 @@ import numpy as np
 import pygame
 from stable_baselines3 import PPO
 
-from pong.env.pong_headless import PongHeadlessEnv, OpponentType, GameConfig
+from pong.env.pong_headless import GameConfig, OpponentType, PongHeadlessEnv
 
 
 def build_mirrored_obs(env: PongHeadlessEnv) -> np.ndarray:

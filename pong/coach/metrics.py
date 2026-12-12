@@ -11,7 +11,7 @@ comfortably in the model's context.
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # TensorBoard tags the coach reasons about. Missing tags are skipped.
 TB_TAGS = [
@@ -29,7 +29,7 @@ TB_TAGS = [
 TAIL = 40
 
 
-def _summarize_tag(values: List[float]) -> Dict[str, Any]:
+def _summarize_tag(values: list[float]) -> dict[str, Any]:
     """Summarize a scalar series into last value, trend, and a compact sample."""
     if not values:
         return {}
@@ -46,7 +46,7 @@ def _summarize_tag(values: List[float]) -> Dict[str, Any]:
     }
 
 
-def collect_tb_metrics(tensorboard_root: Path) -> Dict[str, Dict[str, Any]]:
+def collect_tb_metrics(tensorboard_root: Path) -> dict[str, dict[str, Any]]:
     """
     Read per-phase scalar summaries from one tensorboard run directory.
 
@@ -57,7 +57,7 @@ def collect_tb_metrics(tensorboard_root: Path) -> Dict[str, Dict[str, Any]]:
         EventAccumulator,
     )
 
-    phases: Dict[str, Dict[str, Any]] = {}
+    phases: dict[str, dict[str, Any]] = {}
     phase_dirs = sorted(
         (
             d
@@ -83,7 +83,7 @@ def collect_tb_metrics(tensorboard_root: Path) -> Dict[str, Dict[str, Any]]:
     return phases
 
 
-def find_latest_tensorboard_dir(project_root: Path) -> Optional[Path]:
+def find_latest_tensorboard_dir(project_root: Path) -> Path | None:
     """Return the most recently modified tensorboard_* directory, if any."""
     candidates = [
         d
@@ -98,8 +98,8 @@ def find_latest_tensorboard_dir(project_root: Path) -> Optional[Path]:
 def collect_evaluation(
     model_path: Path,
     n_episodes: int = 20,
-    obs_features: Optional[List[str]] = None,
-) -> Dict[str, Any]:
+    obs_features: list[str] | None = None,
+) -> dict[str, Any]:
     """Run a fresh evaluation of a saved model against the scripted opponents."""
     from stable_baselines3 import PPO
 
@@ -140,7 +140,7 @@ def collect_evaluation(
     return results
 
 
-def current_config_snapshot() -> Dict[int, Dict[str, Any]]:
+def current_config_snapshot() -> dict[int, dict[str, Any]]:
     """Coach-relevant subset of the live CURRICULUM_PHASES config."""
     from scripts.train_ppo_curriculum import CURRICULUM_PHASES
 
@@ -172,17 +172,17 @@ def current_config_snapshot() -> Dict[int, Dict[str, Any]]:
 
 def collect_metrics(
     project_root: Path,
-    model_path: Optional[Path] = None,
+    model_path: Path | None = None,
     n_episodes: int = 20,
-    obs_features: Optional[List[str]] = None,
-) -> Dict[str, Any]:
+    obs_features: list[str] | None = None,
+) -> dict[str, Any]:
     """
     Collect the full metrics picture for one coaching session.
 
     Reads the latest tensorboard_* directory and, when model_path points to an
     existing model, runs a fresh evaluation.
     """
-    metrics: Dict[str, Any] = {"config": current_config_snapshot()}
+    metrics: dict[str, Any] = {"config": current_config_snapshot()}
 
     tb_dir = find_latest_tensorboard_dir(project_root)
     if tb_dir is not None:
@@ -203,7 +203,7 @@ def collect_metrics(
     return metrics
 
 
-def build_state_text(metrics: Dict[str, Any], phase: int) -> str:
+def build_state_text(metrics: dict[str, Any], phase: int) -> str:
     """
     Render the metrics as the compact natural-language `state` the decision
     model reasons over. Numbers are rounded; the full JSON goes into the
@@ -249,7 +249,7 @@ def build_state_text(metrics: Dict[str, Any], phase: int) -> str:
     return "\n".join(lines)
 
 
-def metrics_snapshot(metrics: Dict[str, Any], phase: int) -> Dict[str, Any]:
+def metrics_snapshot(metrics: dict[str, Any], phase: int) -> dict[str, Any]:
     """
     Structured metrics summary embedded in a proposal, so a reviewer sees the
     same evidence the model saw without re-running collect.

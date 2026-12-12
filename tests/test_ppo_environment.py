@@ -2,13 +2,12 @@
 Tests for PPO-optimized Pong environment and wrappers.
 """
 
-import pytest
 import numpy as np
-import gymnasium as gym
+import pytest
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
-from pong.env.pong_headless import PongHeadlessEnv, OpponentType
-from pong.env.wrappers import WinFocusedRewardWrapper, EpisodeStatsWrapper, make_ppo_env
-from stable_baselines3.common.vec_env import SubprocVecEnv, DummyVecEnv
+from pong.env.pong_headless import OpponentType, PongHeadlessEnv
+from pong.env.wrappers import EpisodeStatsWrapper, WinFocusedRewardWrapper, make_ppo_env
 from scripts.train_ppo_curriculum import create_eval_vec_env, evaluate_model
 
 
@@ -483,8 +482,8 @@ def test_environment_integration():
 def test_evaluate_model_accepts_phase_params():
     """Smoke test: evaluate_model should accept ball_speed/max_steps args."""
     from stable_baselines3 import PPO
-    from stable_baselines3.common.vec_env import DummyVecEnv
     from stable_baselines3.common.monitor import Monitor
+    from stable_baselines3.common.vec_env import DummyVecEnv
 
     def _make_env():
         env = PongHeadlessEnv(

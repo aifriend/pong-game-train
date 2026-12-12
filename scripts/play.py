@@ -10,20 +10,20 @@ if str(project_root) not in sys.path:
 
 import pygame
 
+from pong.constants import (
+    AUDIO_BUFFER,
+    AUDIO_CHANNELS,
+    AUDIO_FREQUENCY,
+    AUDIO_SIZE,
+    FPS,
+    OFFSET,
+    SCREEN_HEIGHT,
+    SCREEN_SIZE,
+    SCREEN_WIDTH,
+)
 from pong.game.ball import Ball
 from pong.game.game_object import GameObject
 from pong.game.opponent import Opponent
-from pong.constants import (
-    SCREEN_WIDTH,
-    SCREEN_HEIGHT,
-    SCREEN_SIZE,
-    OFFSET,
-    FPS,
-    AUDIO_FREQUENCY,
-    AUDIO_SIZE,
-    AUDIO_CHANNELS,
-    AUDIO_BUFFER,
-)
 
 
 def create_game(difficulty: str, ball_speed: int = Ball.LOW_SPEED):

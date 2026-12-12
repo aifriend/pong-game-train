@@ -2,28 +2,27 @@
 
 import math
 import random
-from typing import Tuple
 
 import pygame
 
-from .block import Block
-from .physics import bounce_velocity
 from ..constants import (
-    BALL_LOW_SPEED,
-    BALL_HIGH_SPEED,
-    BALL_SMALL_PAD,
-    BALL_LARGE_PAD,
+    BALL_ACCELERATION,
     BALL_ANGLE_20,
     BALL_ANGLE_40,
-    BALL_ACCELERATION,
-    BALL_MAX_SPEED_MULTIPLIER,
+    BALL_HIGH_SPEED,
+    BALL_LARGE_PAD,
+    BALL_LOW_SPEED,
     BALL_MAX_BOUNCE_ANGLE,
+    BALL_MAX_SPEED_MULTIPLIER,
+    BALL_SMALL_PAD,
     PADDLE_SPIN_ANGLE,
     PLAYER_MAX_SPEED,
-    SERVE_DELAY_MS,
     PONG_SOUND,
     SCORE_SOUND,
+    SERVE_DELAY_MS,
 )
+from .block import Block
+from .physics import bounce_velocity
 
 
 class Ball(Block):
@@ -39,7 +38,7 @@ class Ball(Block):
     def __init__(
         self,
         path: str,
-        screen_size: Tuple[int, int],
+        screen_size: tuple[int, int],
         offset: int,
         x_pos: int,
         y_pos: int,

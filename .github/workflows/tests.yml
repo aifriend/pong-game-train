@@ -49,6 +49,9 @@ jobs:
       # requirements.txt since the migration to uv.
       run: uv sync --locked --extra dev --python ${{ matrix.python-version }}
 
+    - name: Ruff
+      run: uvx ruff check .
+
     - name: Lint with flake8
       run: |
         # .venv holds installed third-party code; flake8 does not exclude it by

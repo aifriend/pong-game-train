@@ -19,7 +19,7 @@ class GameObject:
         offset: int,
         screen_width: int,
         screen_height: int,
-        ball_speed: int = Ball.LOW_SPEED,
+        ball_speed: float = Ball.LOW_SPEED,
         pad_size: int = Ball.SMALL_PAD,
         opponent_manual_control: bool = False,
         headless: bool = False,

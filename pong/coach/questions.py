@@ -51,8 +51,10 @@ HP_KNOBS = {
 }
 
 OBS_FEATURES = {
-    "paddle_velocity": "Player paddle y-velocity; gives the policy its own movement intent",
+    "paddle_velocity": "Player paddle y-velocity; essential when acceleration gives the paddle momentum",
+    "opponent_velocity": "Opponent paddle y-velocity; exposes its current movement and spin input",
     "intercept_y": "Predicted ball y at the player paddle plane with wall bounces; a head start on positioning",
+    "time_to_intercept": "Normalized time until the ball reaches the player paddle plane; supports braking and shot timing",
     "relative_offset": "Signed vertical distance between paddle and ball; direct tracking error",
     "none": "The current observation vector is sufficient",
 }

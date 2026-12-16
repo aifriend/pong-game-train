@@ -13,12 +13,24 @@ import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
 
-from pong.game.physics import bounce_velocity, predict_intercept
+from pong.game.physics import (
+    advance_paddle,
+    bounce_velocity,
+    paddle_tracking_direction,
+    predict_intercept,
+)
+from pong.game.planner import ShotPlanner
 
 # Optional extra observation features the RL coach can enable. Each name appends
 # one dimension to the observation vector, in the order given. Enabling any of
 # these changes the observation shape, so saved models are not compatible.
-SUPPORTED_OBS_FEATURES = ("paddle_velocity", "intercept_y", "relative_offset")
+SUPPORTED_OBS_FEATURES = (
+    "paddle_velocity",
+    "opponent_velocity",
+    "intercept_y",
+    "time_to_intercept",
+    "relative_offset",
+)
 
 
 class OpponentType(Enum):
@@ -30,12 +42,13 @@ class OpponentType(Enum):
     NORMAL_AI = "normal_ai"
     REACTIVE_AI = "reactive_ai"
     EXPERT_AI = "expert_ai"
+    MASTER_AI = "master_ai"
     AGENT = "agent"
 
 
 @dataclass
 class GameConfig:
-    """Game configuration parameters."""
+    """Game configuration with velocities in pixels per second and time in seconds."""
 
     screen_width: int = 960
     screen_height: int = 720
@@ -43,14 +56,21 @@ class GameConfig:
     paddle_width: int = 10
     paddle_height: int = 100
     ball_size: int = 15
-    base_ball_speed: float = 6.0
-    base_paddle_speed: float = 8.0
+    base_ball_speed: float = 360.0
+    base_paddle_speed: float = 480.0
+    paddle_acceleration: float = 2400.0
+    paddle_deceleration: float = 4800.0
+    time_step: float = 1.0 / 60.0
     max_score: int = 3
     max_steps: int = 10000
     ball_accel_per_hit: float = 0.12
     ball_max_speed_mult: float = 3.0
     max_bounce_angle: float = 60.0
     paddle_spin_angle: float = 12.0
+    incoming_tangent_retention: float = 0.25
+    master_reaction_delay_steps: int = 16
+    master_prediction_error: float = 24.0
+    master_speed_multiplier: float = 1.0
     obs_features: Tuple[str, ...] = ()
 
 
@@ -115,6 +135,7 @@ class PongHeadlessEnv(gym.Env):
         self._initialize_game_state()
         self._reset_metrics()
         self._opponent_action = 0
+        self._shot_planner = ShotPlanner()
 
     def _get_opponent_config(self) -> Tuple[float, float]:
         """Return opponent speed multiplier and movement dead zone."""
@@ -125,8 +146,11 @@ class PongHeadlessEnv(gym.Env):
             OpponentType.NORMAL_AI: (0.70, 20.0),
             OpponentType.REACTIVE_AI: (0.70, 18.0),
             OpponentType.EXPERT_AI: (1.0, 1.0),
+            OpponentType.MASTER_AI: (1.0, 1.0),
             OpponentType.AGENT: (1.0, 0.0),
         }
+        if self.opponent_type == OpponentType.MASTER_AI:
+            return self.config.master_speed_multiplier, 1.0
         return configs.get(self.opponent_type, (0.85, 15.0))
 
     def _initialize_game_state(self):
@@ -147,6 +171,8 @@ class PongHeadlessEnv(gym.Env):
         self._steps = 0
         self._player_vy = 0.0
         self._opponent_vy = 0.0
+        self._opponent_target_history = []
+        self._opponent_prediction_bias = 0.0
 
     def _reset_metrics(self):
         """Reset episode metrics tracking."""
@@ -166,6 +192,11 @@ class PongHeadlessEnv(gym.Env):
         super().reset(seed=seed)
         self._initialize_game_state()
         self._reset_metrics()
+        if self.opponent_type == OpponentType.MASTER_AI:
+            self._opponent_prediction_bias = float(
+                self.np_random.normal(0.0, self.config.master_prediction_error)
+            )
+        self._shot_planner.reset()
         self._launch_ball()
         return self._get_obs(), self._get_info()
 
@@ -219,6 +250,8 @@ class PongHeadlessEnv(gym.Env):
         c = self.config
         if name == "paddle_velocity":
             return float(np.clip(self._player_vy / c.base_paddle_speed, -1.0, 1.0))
+        if name == "opponent_velocity":
+            return float(np.clip(self._opponent_vy / c.base_paddle_speed, -1.0, 1.0))
         if name == "intercept_y":
             if self.ball_vx <= 0.1:
                 return float(self.ball_y / c.screen_height)
@@ -233,6 +266,23 @@ class PongHeadlessEnv(gym.Env):
                 c.screen_height - c.offset - c.ball_size / 2,
             )
             return float(np.clip(predicted_y / c.screen_height, 0.0, 1.0))
+        if name == "time_to_intercept":
+            if self.ball_vx <= 0.1 or self.ball_speed_multiplier <= 0.0:
+                return 0.0
+            target_x = self.player_x - c.paddle_width / 2 - c.ball_size / 2
+            _, arrival_time = predict_intercept(
+                self.ball_x,
+                self.ball_y,
+                self.ball_vx,
+                self.ball_vy,
+                target_x,
+                c.offset + c.ball_size / 2,
+                c.screen_height - c.offset - c.ball_size / 2,
+            )
+            max_flight_time = c.screen_width / (
+                c.base_ball_speed * self.ball_speed_multiplier
+            )
+            return float(np.clip(arrival_time / max_flight_time, 0.0, 1.0))
         if name == "relative_offset":
             return float(
                 np.clip((self.player_y - self.ball_y) / c.screen_height, -1.0, 1.0)
@@ -241,6 +291,7 @@ class PongHeadlessEnv(gym.Env):
 
     def _get_info(self) -> Dict[str, Any]:
         """Get info dict with game metrics."""
+        c = self.config
         total_shots = self._hits + self._misses
         avg_rally = (
             self._rally_length_sum / self._rally_length_count
@@ -252,7 +303,12 @@ class PongHeadlessEnv(gym.Env):
             "opponent_score": self.opponent_score,
             "hit_rate": self._hits / max(total_shots, 1),
             "avg_rally": avg_rally,
-            "win_rate": 1.0 if self.player_score > self.opponent_score else 0.0,
+            "win_rate": (
+                1.0
+                if self.player_score >= c.max_score
+                and self.player_score > self.opponent_score
+                else 0.0
+            ),
             "steps": self._steps,
             "ball_position": (self.ball_x, self.ball_y),
             "hits": self._hits,
@@ -284,20 +340,21 @@ class PongHeadlessEnv(gym.Env):
         return self._get_obs(), reward, terminated, truncated, self._get_info()
 
     def _move_player(self, action: int):
-        """Move player paddle based on action."""
+        """Accelerate the player paddle according to the held action."""
         c = self.config
-        prev_y = self.player_y
-        if action == 1:
-            self.player_y -= c.base_paddle_speed
-        elif action == 2:
-            self.player_y += c.base_paddle_speed
+        direction = -1 if action == 1 else 1 if action == 2 else 0
         half_paddle = c.paddle_height / 2
-        self.player_y = np.clip(
+        self.player_y, self._player_vy = advance_paddle(
             self.player_y,
+            self._player_vy,
+            direction,
             c.offset + half_paddle,
             c.screen_height - c.offset - half_paddle,
+            c.base_paddle_speed,
+            c.paddle_acceleration,
+            c.paddle_deceleration,
+            c.time_step,
         )
-        self._player_vy = self.player_y - prev_y
 
     def _move_opponent(self):
         """Move opponent paddle based on AI type."""
@@ -346,19 +403,41 @@ class PongHeadlessEnv(gym.Env):
         if paddle not in ("player", "opponent"):
             raise ValueError("paddle must be 'player' or 'opponent'")
         paddle_y = self.player_y if paddle == "player" else self.opponent_y
-        difference = self._predicted_target(paddle) - paddle_y
-        if abs(difference) <= 1.0:
-            return 0
-        return 2 if difference > 0 else 1
+        velocity = self._player_vy if paddle == "player" else self._opponent_vy
+        direction = paddle_tracking_direction(
+            paddle_y,
+            velocity,
+            self._predicted_target(paddle),
+            self.config.paddle_deceleration,
+            dead_zone=1.0,
+        )
+        return 0 if direction == 0 else (2 if direction > 0 else 1)
+
+    def planned_action(self, paddle: str = "player") -> int:
+        """Return an action from the exact-physics shot planner."""
+        return self._shot_planner.action(self, paddle)
 
     def _move_ai_opponent(self):
         """Move opponent using tracking, prediction, or expert shot placement."""
         c = self.config
         speed_mult, dead_zone = self._get_opponent_config()
-        previous_y = self.opponent_y
 
-        if self.opponent_type == OpponentType.EXPERT_AI:
+        if self.opponent_type in (OpponentType.EXPERT_AI, OpponentType.MASTER_AI):
             target_y = self._predicted_target("opponent")
+            if self.opponent_type == OpponentType.MASTER_AI:
+                delay = max(0, int(c.master_reaction_delay_steps))
+                self._opponent_target_history.append(target_y)
+                if len(self._opponent_target_history) > delay + 1:
+                    self._opponent_target_history.pop(0)
+                if delay > 0 and len(self._opponent_target_history) > delay:
+                    target_y = self._opponent_target_history[0]
+                target_y = float(
+                    np.clip(
+                        target_y + self._opponent_prediction_bias,
+                        c.offset + c.paddle_height / 2,
+                        c.screen_height - c.offset - c.paddle_height / 2,
+                    )
+                )
         else:
             target_y = self.ball_y
             if self.opponent_type == OpponentType.REACTIVE_AI and self.ball_vx < 0:
@@ -374,34 +453,44 @@ class PongHeadlessEnv(gym.Env):
                         c.screen_height - c.offset - c.ball_size / 2,
                     )
 
-        difference = target_y - self.opponent_y
-        speed = c.base_paddle_speed * speed_mult
-        if abs(difference) > dead_zone:
-            self.opponent_y += np.clip(difference, -speed, speed)
-
-        half_paddle = c.paddle_height / 2
-        self.opponent_y = np.clip(
+        direction = paddle_tracking_direction(
             self.opponent_y,
+            self._opponent_vy,
+            target_y,
+            c.paddle_deceleration * speed_mult,
+            dead_zone,
+        )
+        half_paddle = c.paddle_height / 2
+        self.opponent_y, self._opponent_vy = advance_paddle(
+            self.opponent_y,
+            self._opponent_vy,
+            direction,
             c.offset + half_paddle,
             c.screen_height - c.offset - half_paddle,
+            c.base_paddle_speed * speed_mult,
+            c.paddle_acceleration * speed_mult,
+            c.paddle_deceleration * speed_mult,
+            c.time_step,
         )
-        self._opponent_vy = self.opponent_y - previous_y
 
     def _move_agent_opponent(self):
-        """Move opponent using agent action."""
+        """Accelerate an agent-controlled opponent using its held action."""
         c = self.config
-        previous_y = self.opponent_y
-        if self._opponent_action == 1:
-            self.opponent_y -= c.base_paddle_speed
-        elif self._opponent_action == 2:
-            self.opponent_y += c.base_paddle_speed
+        direction = (
+            -1 if self._opponent_action == 1 else 1 if self._opponent_action == 2 else 0
+        )
         half_paddle = c.paddle_height / 2
-        self.opponent_y = np.clip(
+        self.opponent_y, self._opponent_vy = advance_paddle(
             self.opponent_y,
+            self._opponent_vy,
+            direction,
             c.offset + half_paddle,
             c.screen_height - c.offset - half_paddle,
+            c.base_paddle_speed,
+            c.paddle_acceleration,
+            c.paddle_deceleration,
+            c.time_step,
         )
-        self._opponent_vy = self.opponent_y - previous_y
 
     def set_opponent_action(self, action: int):
         """Set the action for agent-controlled opponent."""
@@ -410,7 +499,7 @@ class PongHeadlessEnv(gym.Env):
     def _apply_paddle_bounce(
         self, paddle_y: float, direction: int, paddle_velocity: float = 0.0
     ):
-        """Apply an angle-preserving rebound with bounded speed and spin."""
+        """Apply a momentum-aware rebound with bounded speed and spin."""
         c = self.config
         hit_offset = (self.ball_y - paddle_y) / (c.paddle_height / 2 + c.ball_size / 2)
         launch_speed = c.base_ball_speed * self.ball_speed_multiplier
@@ -425,6 +514,7 @@ class PongHeadlessEnv(gym.Env):
             launch_speed * c.ball_max_speed_mult,
             c.max_bounce_angle,
             c.paddle_spin_angle,
+            c.incoming_tangent_retention,
         )
 
     def _update_ball(self):
@@ -439,7 +529,7 @@ class PongHeadlessEnv(gym.Env):
         left_plane = self.opponent_x + half_width + radius
         right_back = self.player_x + half_width + radius
         left_back = self.opponent_x - half_width - radius
-        remaining = 1.0
+        remaining = c.time_step
         missed_paddles = set()
         epsilon = 1e-9
 

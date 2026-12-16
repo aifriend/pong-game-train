@@ -42,9 +42,9 @@ Complete guide to using Stable-Baselines3 for Pong training, including PPO, DQN,
 
 - **Agent**: The AI player learning to play Pong
 - **Environment**: The Pong game that the agent interacts with
-- **Observation**: The 9-dimensional state vector the agent sees
+- **Observation**: Nine base values; the curriculum adds paddle velocities, predicted interception height, and arrival time for 13 total
 - **Action**: Move up, down, or stay
-- **Reward**: +10 for scoring, -10 for opponent scoring, +20 for winning
+- **Reward**: +5 for scoring, -5 for opponent scoring, and +/-10 for winning or losing
 
 ### PPO (Proximal Policy Optimization)
 
@@ -57,12 +57,7 @@ Complete guide to using Stable-Baselines3 for Pong training, including PPO, DQN,
 
 The key insight: **reward scoring, not rallying**
 
-Previous approaches rewarded hitting the ball, which made agents learn to rally indefinitely. The PPO approach only rewards:
-- Scoring points
-- Winning games
-- Offensive positioning
-
-This forces the agent to learn aggressive, scoring-focused strategies.
+Previous approaches paid repeatedly for contact and alignment, which made agents learn to rally indefinitely. The current approach combines scoring with real hit events, reductions in predicted interception error, and time-aware shot pressure. New models also imitate a predictive teacher on both teacher and student trajectories before PPO fine-tuning.
 
 ---
 

@@ -10,7 +10,7 @@ Curriculum Phases:
 2. Beginner (100K)    - BEGINNER_AI (55% speed), 0.7x ball, moderate hit reward
 3. Medium (150K)      - MEDIUM_AI (65% speed), 0.8x ball, low hit reward
 4. Competitive (200K) - NORMAL_AI (70% speed), 0.9x ball, low hit reward
-5. Master (300K)      - EXPERT_AI (full prediction + shot placement), 1.0x ball
+5. Master (300K)      - Mixed opponents, Reactive win gate, Expert survival, 1.0x ball
 
 Key features:
 - Gradual opponent speed ramp with small increments (~10% each)
@@ -19,6 +19,9 @@ Key features:
 - Learning rate & entropy decay across phases
 - Regression detection (stops if agent forgets basics)
 - Parallel environments for faster training
+- Second-based ball motion and momentum-based paddles with velocity observations
+- Predictive-teacher warm start with DAgger student-trajectory labels
+- Greedy, completed-game evaluation with reproducible launch seeds
 
 Usage:
     python scripts/train_ppo_curriculum.py [--phase 1|2|3|4|5]
@@ -50,8 +53,15 @@ from stable_baselines3.common.callbacks import (
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import SubprocVecEnv, DummyVecEnv
 
-from pong.env.pong_headless import PongHeadlessEnv, OpponentType
+from pong.env.pong_headless import (
+    SUPPORTED_OBS_FEATURES,
+    OpponentType,
+    PongHeadlessEnv,
+)
 from pong.env.wrappers import WinFocusedRewardWrapper, EpisodeStatsWrapper
+from pong.ensemble import load_player
+from pong.evaluation import EpisodeMetrics
+from pong.league import LeagueEnv
 
 # 5-Phase Curriculum Configuration
 # Small difficulty increments (~10% speed per phase) + graduated reward shaping
@@ -65,6 +75,12 @@ CURRICULUM_PHASES = {
     1: {
         "name": "Easy Wins",
         "opponent_type": OpponentType.SLOW_AI,
+        "obs_features": [
+            "paddle_velocity",
+            "opponent_velocity",
+            "intercept_y",
+            "time_to_intercept",
+        ],
         "ball_speed": 0.6,
         "timesteps": 100_000,
         "target_win_rate": 0.60,
@@ -81,6 +97,12 @@ CURRICULUM_PHASES = {
     2: {
         "name": "Beginner",
         "opponent_type": OpponentType.BEGINNER_AI,
+        "obs_features": [
+            "paddle_velocity",
+            "opponent_velocity",
+            "intercept_y",
+            "time_to_intercept",
+        ],
         "ball_speed": 0.7,
         "timesteps": 100_000,
         "target_win_rate": 0.50,
@@ -97,6 +119,12 @@ CURRICULUM_PHASES = {
     3: {
         "name": "Medium",
         "opponent_type": OpponentType.MEDIUM_AI,
+        "obs_features": [
+            "paddle_velocity",
+            "opponent_velocity",
+            "intercept_y",
+            "time_to_intercept",
+        ],
         "ball_speed": 0.8,
         "timesteps": 150_000,
         "target_win_rate": 0.40,
@@ -113,6 +141,12 @@ CURRICULUM_PHASES = {
     4: {
         "name": "Competitive",
         "opponent_type": OpponentType.NORMAL_AI,
+        "obs_features": [
+            "paddle_velocity",
+            "opponent_velocity",
+            "intercept_y",
+            "time_to_intercept",
+        ],
         "ball_speed": 0.9,
         "timesteps": 200_000,
         "target_win_rate": 0.30,
@@ -129,10 +163,17 @@ CURRICULUM_PHASES = {
     5: {
         "name": "Master",
         "opponent_type": OpponentType.EXPERT_AI,
+        "obs_features": [
+            "paddle_velocity",
+            "opponent_velocity",
+            "intercept_y",
+            "time_to_intercept",
+        ],
         "ball_speed": 1.0,
         "timesteps": 300_000,
-        "target_win_rate": 0.20,
-        "description": "Challenge wall-predictive, shot-placement AI at full speed",
+        "target_win_rate": 0.60,
+        "evaluation_opponent": OpponentType.MASTER_AI,
+        "description": "Win against the beatable master while training survival against Expert",
         "hit_reward": 0.05,
         "tracking_reward": 0.01,
         "pressure_scale": 0.5,
@@ -143,7 +184,8 @@ CURRICULUM_PHASES = {
         "batch_size": 256,
         "gamma": 0.995,
         "mixed_opponents": [
-            (OpponentType.EXPERT_AI, 1.0, 4),
+            (OpponentType.EXPERT_AI, 1.0, 2),
+            (OpponentType.MASTER_AI, 1.0, 2),
             (OpponentType.REACTIVE_AI, 1.0, 2),
             (OpponentType.NORMAL_AI, 0.9, 2),
         ],
@@ -318,14 +360,19 @@ class RegressionDetectionCallback(BaseCallback):
         n_eval_episodes: int = 10,
         phase: int = 1,
         verbose: int = 0,
+        obs_features: Optional[list] = None,
     ):
         super().__init__(verbose)
         self.check_freq = check_freq
         self.min_slow_ai_wr = min_slow_ai_wr
         self.n_eval_episodes = n_eval_episodes
         self.phase = phase
+        self.obs_features = obs_features
         self._last_check = 0
         self.regression_detected = False
+
+    def _on_training_start(self) -> None:
+        self._last_check = self.num_timesteps
 
     def _on_step(self) -> bool:
         # Only check in phases 2+ (phase 1 IS the easy opponent)
@@ -340,8 +387,10 @@ class RegressionDetectionCallback(BaseCallback):
                 OpponentType.SLOW_AI,
                 ball_speed=0.6,
                 n_episodes=self.n_eval_episodes,
-                deterministic=False,
+                deterministic=True,
                 verbose=False,
+                seed=730000,
+                obs_features=self.obs_features,
             )
 
             if results["win_rate"] < self.min_slow_ai_wr:
@@ -530,6 +579,93 @@ def create_eval_env(opponent_type: OpponentType, ball_speed: float) -> gym.Env:
     raise NotImplementedError("Use create_eval_vec_env() instead")
 
 
+def create_league_vec_env(
+    players: dict,
+    n_envs: int = 8,
+    humanlike: bool = True,
+    hit_reward: float = 0.05,
+    tracking_reward: float = 0.01,
+    pressure_scale: float = 0.5,
+    step_penalty: float = 0.001,
+    obs_features: Optional[list] = None,
+    league_seed: int = 0,
+) -> DummyVecEnv:
+    """Create reward-wrapped league environments with frozen opponents."""
+
+    def make_env(index: int):
+        def _init():
+            env = LeagueEnv(
+                players=players,
+                humanlike=humanlike,
+                league_seed=league_seed + index,
+                max_score=3,
+                max_steps=5000,
+                obs_features=obs_features,
+            )
+            env = WinFocusedRewardWrapper(
+                env,
+                point_reward=5.0,
+                win_bonus=10.0,
+                hit_reward=hit_reward,
+                tracking_reward=tracking_reward,
+                pressure_scale=pressure_scale,
+                step_penalty=step_penalty,
+            )
+            return Monitor(EpisodeStatsWrapper(env))
+
+        return _init
+
+    return DummyVecEnv([make_env(index) for index in range(n_envs)])
+
+
+def train_league(
+    model: PPO,
+    players: dict,
+    total_timesteps: int = 200_000,
+    snapshot_freq: int = 50_000,
+    n_envs: int = 8,
+    save_dir: str = "./models_v8/league",
+    tensorboard_log: str = "./tensorboard_v8/league",
+    learning_rate: float = 1e-5,
+    step_penalty: float = 0.002,
+    seed: int = 0,
+) -> PPO:
+    """Fine-tune a student and add frozen snapshots to its opponent league."""
+    os.makedirs(save_dir, exist_ok=True)
+    os.makedirs(tensorboard_log, exist_ok=True)
+    train_env = create_league_vec_env(
+        players,
+        n_envs=n_envs,
+        step_penalty=step_penalty,
+        obs_features=model.obs_features,
+        league_seed=seed,
+    )
+    model.learning_rate = learning_rate
+    model._setup_lr_schedule()
+    model.ent_coef = 0.01
+    model.set_env(train_env)
+    trained = 0
+    try:
+        while trained < total_timesteps:
+            chunk = min(snapshot_freq, total_timesteps - trained)
+            model.learn(
+                total_timesteps=chunk,
+                reset_num_timesteps=False,
+                tb_log_name="league",
+            )
+            trained += chunk
+            snapshot_path = os.path.join(save_dir, f"student_{seed}_{trained}")
+            model.save(snapshot_path)
+            snapshot = PPO.load(snapshot_path, device=model.device)
+            train_env.env_method("add_league_player", f"student_{trained}", snapshot)
+            print(f"Added league snapshot at {trained:,} steps", flush=True)
+    finally:
+        train_env.close()
+    model.training_method = "league_ppo_v1"
+    model.training_seed = seed
+    return model
+
+
 def create_eval_vec_env(
     opponent_type: OpponentType,
     ball_speed: float,
@@ -561,6 +697,272 @@ def create_eval_vec_env(
     return DummyVecEnv([_init])
 
 
+def pretrain_with_expert(
+    model: PPO,
+    obs_features: Optional[list] = None,
+    total_steps: int = 50_000,
+    epochs: int = 20,
+    batch_size: int = 1024,
+    seed: int = 101,
+    learning_rate: float = 1e-3,
+    dagger_rounds: int = 13,
+    dagger_steps: int = 20_000,
+    dagger_epochs: int = 10,
+    opponent_settings: Optional[list] = None,
+    teacher_action: Optional[Callable] = None,
+    critical_state_weight: float = 2.0,
+) -> dict:
+    """Imitate the predictive controller across teacher and student trajectories."""
+    import torch
+
+    if total_steps == 0 and dagger_rounds == 0:
+        raise ValueError(
+            "Pretraining requires teacher steps or at least one DAgger round"
+        )
+    teacher = teacher_action or (lambda env, paddle: env.expert_action(paddle))
+
+    settings = opponent_settings or [
+        (OpponentType.SLOW_AI, 0.6),
+        (OpponentType.BEGINNER_AI, 0.7),
+        (OpponentType.MEDIUM_AI, 0.8),
+        (OpponentType.NORMAL_AI, 0.9),
+        (OpponentType.REACTIVE_AI, 1.0),
+        (OpponentType.EXPERT_AI, 1.0),
+    ]
+    envs = [
+        PongHeadlessEnv(
+            opponent_type=opponent,
+            ball_speed_multiplier=ball_speed,
+            max_steps=1200,
+            obs_features=obs_features,
+        )
+        for opponent, ball_speed in settings
+    ]
+    observations = []
+    actions = []
+    sample_weights = []
+    recovery_timers = [0] * len(envs)
+    try:
+        current = [env.reset(seed=seed + index)[0] for index, env in enumerate(envs)]
+        for step in range(total_steps):
+            index = step % len(envs)
+            env = envs[index]
+            obs = current[index]
+            action = teacher(env, "player")
+            weight = 1.0
+            if obs[2] > 0 and obs[0] > 0.65:
+                weight *= critical_state_weight
+            if recovery_timers[index] > 0:
+                weight *= critical_state_weight
+            observations.append(obs.copy())
+            actions.append(action)
+            sample_weights.append(weight)
+            previous_opponent_score = env.opponent_score
+            obs, _, terminated, truncated, _ = env.step(action)
+            if env.opponent_score > previous_opponent_score:
+                recovery_timers[index] = 120
+            else:
+                recovery_timers[index] = max(0, recovery_timers[index] - 1)
+            if terminated or truncated:
+                obs = env.reset()[0]
+                recovery_timers[index] = 0
+            current[index] = obs
+    finally:
+        for env in envs:
+            env.close()
+
+    observations_array = np.asarray(observations, dtype=np.float32).reshape(
+        -1, model.observation_space.shape[0]
+    )
+    actions_array = np.asarray(actions, dtype=np.int64)
+    sample_weights_array = np.asarray(sample_weights, dtype=np.float32)
+    counts = np.bincount(actions_array, minlength=model.action_space.n)
+
+    def training_weights(actions, state_weights):
+        if len(actions) == 0:
+            return np.asarray([], dtype=np.float32)
+        counts = np.bincount(actions, minlength=model.action_space.n)
+        class_weights = counts.sum() / np.maximum(counts * len(counts), 1)
+        combined = class_weights[actions] * state_weights
+        return combined / combined.mean()
+
+    weight_tensor = torch.as_tensor(
+        training_weights(actions_array, sample_weights_array),
+        dtype=torch.float32,
+        device=model.device,
+    )
+    rng = np.random.default_rng(seed)
+    model.policy.set_training_mode(True)
+    optimizer = model.policy.optimizer
+    previous_lrs = [group["lr"] for group in optimizer.param_groups]
+    for group in optimizer.param_groups:
+        group["lr"] = learning_rate
+    last_loss = 0.0
+
+    for _ in range(epochs):
+        order = rng.permutation(len(actions_array))
+        for start in range(0, len(order), batch_size):
+            indices = order[start : start + batch_size]
+            batch_obs = torch.as_tensor(
+                observations_array[indices], device=model.device
+            )
+            batch_actions = torch.as_tensor(actions_array[indices], device=model.device)
+            _, log_prob, _ = model.policy.evaluate_actions(batch_obs, batch_actions)
+            loss = -(weight_tensor[batch_actions] * log_prob).mean()
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.policy.parameters(), 0.5)
+            optimizer.step()
+            last_loss = float(loss.detach().cpu())
+
+    for round_index in range(dagger_rounds):
+        student_envs = [
+            PongHeadlessEnv(
+                opponent_type=opponent,
+                ball_speed_multiplier=ball_speed,
+                max_steps=1200,
+                obs_features=obs_features,
+            )
+            for opponent, ball_speed in settings
+        ]
+        student_observations = []
+        student_actions = []
+        student_weights = []
+        recovery_timers = [0] * len(student_envs)
+        try:
+            current = [
+                env.reset(seed=seed + 1000 * (round_index + 1) + index)[0]
+                for index, env in enumerate(student_envs)
+            ]
+            for step in range(dagger_steps):
+                index = step % len(student_envs)
+                env = student_envs[index]
+                obs = current[index]
+                teacher_label = teacher(env, "player")
+                student_action, _ = model.predict(obs, deterministic=True)
+                weight = 1.0
+                if obs[2] > 0 and obs[0] > 0.65:
+                    weight *= critical_state_weight
+                if recovery_timers[index] > 0:
+                    weight *= critical_state_weight
+                if int(student_action) != teacher_label:
+                    weight *= critical_state_weight
+                student_observations.append(obs.copy())
+                student_actions.append(teacher_label)
+                student_weights.append(weight)
+                previous_opponent_score = env.opponent_score
+                obs, _, terminated, truncated, _ = env.step(int(student_action))
+                if env.opponent_score > previous_opponent_score:
+                    recovery_timers[index] = 120
+                else:
+                    recovery_timers[index] = max(0, recovery_timers[index] - 1)
+                if terminated or truncated:
+                    obs = env.reset()[0]
+                    recovery_timers[index] = 0
+                current[index] = obs
+        finally:
+            for env in student_envs:
+                env.close()
+
+        observations_array = np.concatenate(
+            [observations_array, np.asarray(student_observations, dtype=np.float32)]
+        )
+        actions_array = np.concatenate(
+            [actions_array, np.asarray(student_actions, dtype=np.int64)]
+        )
+        sample_weights_array = np.concatenate(
+            [sample_weights_array, np.asarray(student_weights, dtype=np.float32)]
+        )
+        counts = np.bincount(actions_array, minlength=model.action_space.n)
+        weight_tensor = torch.as_tensor(
+            training_weights(actions_array, sample_weights_array),
+            dtype=torch.float32,
+            device=model.device,
+        )
+        model.policy.set_training_mode(True)
+        for _ in range(dagger_epochs):
+            order = rng.permutation(len(actions_array))
+            for start in range(0, len(order), batch_size):
+                indices = order[start : start + batch_size]
+                batch_obs = torch.as_tensor(
+                    observations_array[indices], device=model.device
+                )
+                batch_actions = torch.as_tensor(
+                    actions_array[indices], device=model.device
+                )
+                _, log_prob, _ = model.policy.evaluate_actions(batch_obs, batch_actions)
+                loss = -(weight_tensor[batch_actions] * log_prob).mean()
+                optimizer.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.policy.parameters(), 0.5)
+                optimizer.step()
+                last_loss = float(loss.detach().cpu())
+
+    correct = 0
+    group_correct = {"incoming": 0, "outgoing": 0, "critical": 0}
+    group_totals = {"incoming": 0, "outgoing": 0, "critical": 0}
+    predicted_counts = np.zeros(model.action_space.n, dtype=np.int64)
+    model.policy.set_training_mode(False)
+    with torch.no_grad():
+        for start in range(0, len(actions_array), batch_size):
+            batch_obs = torch.as_tensor(
+                observations_array[start : start + batch_size], device=model.device
+            )
+            predicted = model.policy.get_distribution(batch_obs).mode()
+            batch_actions = torch.as_tensor(
+                actions_array[start : start + batch_size], device=model.device
+            )
+            correct += int((predicted == batch_actions).sum().cpu())
+            predicted_counts += np.bincount(
+                predicted.cpu().numpy(), minlength=model.action_space.n
+            )
+            batch_observations = observations_array[start : start + batch_size]
+            predicted_np = predicted.cpu().numpy()
+            expected_np = batch_actions.cpu().numpy()
+            masks = {
+                "incoming": batch_observations[:, 2] > 0,
+                "outgoing": batch_observations[:, 2] <= 0,
+                "critical": sample_weights_array[start : start + batch_size] > 1.0,
+            }
+            for group, mask in masks.items():
+                group_correct[group] += int(
+                    (predicted_np[mask] == expected_np[mask]).sum()
+                )
+                group_totals[group] += int(mask.sum())
+    for group, lr in zip(optimizer.param_groups, previous_lrs):
+        group["lr"] = lr
+
+    model.obs_features = list(obs_features or [])
+    model.physics_version = "seconds-momentum-v1"
+    return {
+        "steps": len(actions_array),
+        "epochs": epochs,
+        "dagger_rounds": dagger_rounds,
+        "dagger_epochs": dagger_epochs,
+        "action_counts": counts.tolist(),
+        "predicted_counts": predicted_counts.tolist(),
+        "accuracy": correct / len(actions_array),
+        "incoming_accuracy": (
+            group_correct["incoming"] / group_totals["incoming"]
+            if group_totals["incoming"]
+            else None
+        ),
+        "outgoing_accuracy": (
+            group_correct["outgoing"] / group_totals["outgoing"]
+            if group_totals["outgoing"]
+            else None
+        ),
+        "critical_accuracy": (
+            group_correct["critical"] / group_totals["critical"]
+            if group_totals["critical"]
+            else None
+        ),
+        "mean_sample_weight": float(sample_weights_array.mean()),
+        "teacher": getattr(teacher_action, "__name__", "expert_action"),
+        "loss": last_loss,
+    }
+
+
 def train_phase(
     phase: int,
     model: Optional[PPO] = None,
@@ -569,18 +971,22 @@ def train_phase(
     tensorboard_log: str = "./tensorboard/",
     verbose: int = 1,
     max_timesteps_multiplier: float = 5.0,
+    imitation_steps: int = 50_000,
+    imitation_epochs: int = 20,
 ) -> Tuple[PPO, bool]:
     """
     Train one phase of the curriculum until win rate target is met.
 
     Args:
-        phase: Phase number (1, 2, or 3)
+        phase: Phase number (1 through 5)
         model: Existing model to continue training (None for new model)
         n_envs: Number of parallel environments
         save_dir: Directory to save models
         tensorboard_log: TensorBoard log directory
         verbose: Verbosity level
         max_timesteps_multiplier: Max timesteps = base × multiplier (safety cap)
+        imitation_steps: Teacher-labelled states used when creating a model
+        imitation_epochs: Supervised passes over those states
 
     Returns:
         Tuple of (trained PPO model, whether target was achieved)
@@ -633,8 +1039,21 @@ def train_phase(
         **reward_kwargs,
     )
 
+    if (
+        model is not None
+        and model.observation_space.shape != train_env.observation_space.shape
+    ):
+        train_env.close()
+        eval_env.close()
+        raise ValueError(
+            f"Checkpoint expects {model.observation_space.shape} observations but "
+            f"the phase provides {train_env.observation_space.shape}. Start from "
+            "phase 1 with the configured paddle-velocity features."
+        )
+
     # Create or update model
-    if model is None:
+    creating_model = model is None
+    if creating_model:
         print("Creating new model...")
         model = PPO(
             policy="MlpPolicy",
@@ -668,10 +1087,27 @@ def train_phase(
         model.ent_coef = phase_config["ent_coef"]
         model.set_env(train_env)
 
+    model.obs_features = list(reward_kwargs["obs_features"] or [])
+    model.physics_version = "seconds-momentum-v1"
+    if creating_model and imitation_steps > 0:
+        print(f"Warm-starting from {imitation_steps:,} teacher-labelled steps...")
+        imitation = pretrain_with_expert(
+            model,
+            obs_features=reward_kwargs["obs_features"],
+            total_steps=imitation_steps,
+            epochs=imitation_epochs,
+        )
+        print(
+            f"  Imitation loss {imitation['loss']:.4f}, "
+            f"accuracy {imitation['accuracy']*100:.1f}%; "
+            f"teacher actions {imitation['action_counts']}"
+        )
+
     # Training state
     start_time = time.time()
     total_timesteps_trained = 0
     target_achieved = False
+    regression_detected = False
     consecutive_target_hits = 0
     REQUIRED_CONSECUTIVE_HITS = 2  # Need to hit target 2 times in a row for early exit
 
@@ -711,8 +1147,8 @@ def train_phase(
                 best_model_save_path=os.path.join(save_dir, f"best_phase{phase}"),
                 log_path=os.path.join(save_dir, "logs"),
                 eval_freq=25000,
-                n_eval_episodes=10,
-                deterministic=False,
+                n_eval_episodes=20,
+                deterministic=True,
                 verbose=0,  # No output
             )
 
@@ -725,6 +1161,7 @@ def train_phase(
                 min_slow_ai_wr=0.50,
                 n_eval_episodes=10,
                 phase=phase,
+                obs_features=phase_config.get("obs_features"),
             )
 
             callbacks = CallbackList(
@@ -749,27 +1186,22 @@ def train_phase(
 
             # Check if regression callback halted training
             if regression_callback.regression_detected:
+                regression_detected = True
                 print("  Halting phase due to regression.")
                 break
 
-            # Evaluate after chunk. The gate is a decision, so it uses enough
-            # episodes to be readable: 100 episodes give a standard error near
-            # 4.6 percentage points at a 30% win rate, against 10.2 points with
-            # 20 episodes. Actions are SAMPLED, not greedy: against a
-            # deterministic scripted opponent, greedy play falls into exact
-            # rally loops that run to the step cap (measured: only 56/100 games
-            # finish greedy, at a noisy 31% win rate, versus 100/100 finishing
-            # at 68% sampled). Episodes differ because the environment draws a
-            # new random ball launch on every reset and is never re-seeded here.
+            # Promotion uses the greedy actions used during playback, completed
+            # games only, and a reproducible set of 100 launch sequences.
             eval_results = evaluate_model(
                 model,
-                phase_config["opponent_type"],
+                phase_config.get("evaluation_opponent", phase_config["opponent_type"]),
                 ball_speed=phase_config["ball_speed"],
                 max_steps=5000,
                 n_episodes=100,
-                deterministic=False,
+                deterministic=True,
                 verbose=False,
                 obs_features=phase_config.get("obs_features"),
+                seed=810000 + phase * 1000,
             )
             current_win_rate = eval_results["win_rate"]
             target_rate = phase_config["target_win_rate"]
@@ -811,21 +1243,19 @@ def train_phase(
 
     elapsed = time.time() - start_time
 
-    # Final evaluation: this sets target_achieved, which run_full_curriculum
-    # uses to decide whether the next phase starts, so it is the same decision
-    # as the per-chunk gate and uses the same settings (sampled actions,
-    # 100 episodes).
-    if not target_achieved:
+    # Final evaluation uses the same completed-game, greedy gate as the chunks.
+    if not target_achieved and not regression_detected:
         print(f"\nFinal evaluation for Phase {phase}...")
         final_eval = evaluate_model(
             model,
-            phase_config["opponent_type"],
+            phase_config.get("evaluation_opponent", phase_config["opponent_type"]),
             ball_speed=phase_config["ball_speed"],
             max_steps=5000,
             n_episodes=100,
-            deterministic=False,
+            deterministic=True,
             verbose=False,
             obs_features=phase_config.get("obs_features"),
+            seed=810000 + phase * 1000,
         )
         final_win_rate = final_eval["win_rate"]
         target_rate = phase_config["target_win_rate"]
@@ -869,6 +1299,7 @@ def evaluate_model(
     deterministic: bool = True,
     verbose: bool = True,
     obs_features: Optional[list] = None,
+    seed: Optional[int] = None,
 ) -> dict:
     """
     Evaluate model against specified opponent.
@@ -880,10 +1311,10 @@ def evaluate_model(
         max_score: Points needed to win
         max_steps: Max steps per episode
         n_episodes: Number of evaluation episodes
-        deterministic: Use greedy actions. Gating uses sampled actions:
-            against a deterministic scripted opponent, greedy play loops
-            into endless rallies that truncate at the step cap.
+        deterministic: Use greedy actions, matching interactive playback.
         verbose: Print per-episode results
+        obs_features: Additional observation features used during training
+        seed: Optional first seed for reproducible launch sequences
 
     Returns:
         Dictionary with evaluation results
@@ -899,44 +1330,50 @@ def evaluate_model(
     wins = 0
     losses = 0
     draws = 0
-    completed = 0  # episodes where somebody actually reached max_score
-    completed_wins = 0
+    completed = 0
+    leading = 0
+    trailing = 0
     total_score_diff = 0
+    metrics = EpisodeMetrics()
 
     for ep in range(n_episodes):
-        obs, info = env.reset()
+        obs, info = env.reset(seed=None if seed is None else seed + ep)
+        metrics.start_episode(info)
         done = False
         terminated = False
 
         while not done:
+            started = time.perf_counter_ns()
             action, _ = model.predict(obs, deterministic=deterministic)
+            latency_ms = (time.perf_counter_ns() - started) / 1_000_000
             obs, _, terminated, truncated, info = env.step(action)
+            metrics.record_step(info, latency_ms)
             done = terminated or truncated
 
         player_score = info.get("player_score", 0)
         opponent_score = info.get("opponent_score", 0)
 
-        # Three distinct outcomes by final score. Previously anything that was
-        # not a win was reported as a loss, so a draw - including a 0-0 game
-        # that simply ran out of steps - was indistinguishable from a defeat.
-        if player_score > opponent_score:
-            wins += 1
-        elif opponent_score > player_score:
-            losses += 1
-        else:
-            draws += 1
-
-        # An episode only reached a real conclusion if it terminated. Hitting
-        # the step cap means nobody reached max_score, whatever the score was.
         if terminated:
             completed += 1
             if player_score > opponent_score:
-                completed_wins += 1
+                wins += 1
+            else:
+                losses += 1
+        elif player_score > opponent_score:
+            leading += 1
+        elif opponent_score > player_score:
+            trailing += 1
+        else:
+            draws += 1
 
         total_score_diff += player_score - opponent_score
 
         if verbose:
-            if player_score > opponent_score:
+            if not terminated and player_score > opponent_score:
+                result = "LEAD"
+            elif not terminated and opponent_score > player_score:
+                result = "BEHIND"
+            elif player_score > opponent_score:
                 result = "WIN"
             elif opponent_score > player_score:
                 result = "LOSS"
@@ -950,6 +1387,7 @@ def evaluate_model(
     env.close()
 
     return {
+        **metrics.summary(),
         "opponent": opponent_type.value,
         "ball_speed": ball_speed,
         "max_score": max_score,
@@ -957,19 +1395,13 @@ def evaluate_model(
         "n_episodes": n_episodes,
         "deterministic": deterministic,
         "wins": wins,
-        # Real defeats only. This used to be n_episodes - wins, which silently
-        # folded draws and unfinished games into the loss count.
         "losses": losses,
         "draws": draws,
         "unfinished": n_episodes - completed,
-        # win_rate keeps its original meaning - the share of episodes that
-        # ended with the agent ahead on points - so phase gating and the
-        # benchmark thresholds decide exactly what they decided before.
+        "leading": leading,
+        "trailing": trailing,
         "win_rate": wins / n_episodes,
-        # Win rate over the episodes that actually finished. None when none of
-        # them did, which is the signal that max_steps is too low rather than
-        # that the agent is weak.
-        "decided_win_rate": (completed_wins / completed) if completed else None,
+        "decided_win_rate": (wins / completed) if completed else None,
         "unfinished_rate": (n_episodes - completed) / n_episodes,
         "avg_score_diff": total_score_diff / n_episodes,
     }
@@ -981,6 +1413,8 @@ def run_full_curriculum(
     save_dir: str = "./models/",
     tensorboard_log: str = "./tensorboard/",
     require_target: bool = True,
+    imitation_steps: int = 50_000,
+    imitation_epochs: int = 20,
 ) -> PPO:
     """
     Run the full 5-phase curriculum.
@@ -994,6 +1428,8 @@ def run_full_curriculum(
         save_dir: Directory to save models
         tensorboard_log: TensorBoard log directory
         require_target: If True, must achieve target to advance (default: True)
+        imitation_steps: Teacher-labelled states used when starting from scratch
+        imitation_epochs: Supervised passes over those states
 
     Returns:
         Final trained model
@@ -1035,6 +1471,8 @@ def run_full_curriculum(
             n_envs=n_envs,
             save_dir=save_dir,
             tensorboard_log=tensorboard_log,
+            imitation_steps=imitation_steps,
+            imitation_epochs=imitation_epochs,
         )
 
         final_phase_completed = phase
@@ -1060,19 +1498,24 @@ def run_full_curriculum(
     # Final evaluation - compact format
     print("\nFINAL RESULTS:")
     final_obs_features = CURRICULUM_PHASES[final_phase_completed].get("obs_features")
-    for opponent in [
-        OpponentType.SLOW_AI,
-        OpponentType.BEGINNER_AI,
-        OpponentType.NORMAL_AI,
-        OpponentType.REACTIVE_AI,
+    for opponent, ball_speed in [
+        (OpponentType.SLOW_AI, 0.6),
+        (OpponentType.BEGINNER_AI, 0.7),
+        (OpponentType.MEDIUM_AI, 0.8),
+        (OpponentType.NORMAL_AI, 0.9),
+        (OpponentType.REACTIVE_AI, 1.0),
+        (OpponentType.MASTER_AI, 1.0),
+        (OpponentType.EXPERT_AI, 1.0),
     ]:
         results = evaluate_model(
             model,
             opponent,
+            ball_speed=ball_speed,
             n_episodes=20,
-            deterministic=False,
+            deterministic=True,
             verbose=False,
             obs_features=final_obs_features,
+            seed=920000,
         )
         print(
             f"  vs {opponent.value}: {results['win_rate']*100:.0f}% "
@@ -1112,6 +1555,18 @@ def main():
         help="Number of parallel environments (default: 8)",
     )
     parser.add_argument(
+        "--imitation-steps",
+        type=int,
+        default=50_000,
+        help="Teacher-labelled steps used to warm-start a new model (0 disables)",
+    )
+    parser.add_argument(
+        "--imitation-epochs",
+        type=int,
+        default=20,
+        help="Supervised passes over the teacher-labelled states",
+    )
+    parser.add_argument(
         "--save-dir",
         type=str,
         default="./models/",
@@ -1135,6 +1590,13 @@ def main():
         default=None,
         help="Path to a coach overrides JSON file (merged into CURRICULUM_PHASES)",
     )
+    parser.add_argument(
+        "--obs-features",
+        nargs="+",
+        choices=SUPPORTED_OBS_FEATURES,
+        default=[],
+        help="Observation features for --evaluate (training uses its phase config)",
+    )
 
     args = parser.parse_args()
 
@@ -1152,24 +1614,32 @@ def main():
         if any("obs_features" in line for line in changes):
             print(
                 "  ⚠️  obs_features changed the observation shape: "
-                "models from earlier phases are not compatible, training "
-                "starts from a fresh model."
+                "models from earlier phases are not compatible; start from "
+                "phase 1 to create a fresh model."
             )
 
     # Evaluation mode
     if args.evaluate:
         print(f"Evaluating model: {args.evaluate}")
-        model = PPO.load(args.evaluate)
+        model = load_player(args.evaluate)
+        eval_obs_features = args.obs_features or getattr(model, "obs_features", [])
 
         for opponent in [
             OpponentType.SLOW_AI,
             OpponentType.BEGINNER_AI,
             OpponentType.NORMAL_AI,
             OpponentType.REACTIVE_AI,
+            OpponentType.MASTER_AI,
             OpponentType.EXPERT_AI,
         ]:
             print(f"\nvs {opponent.value}:")
-            results = evaluate_model(model, opponent, n_episodes=20)
+            results = evaluate_model(
+                model,
+                opponent,
+                n_episodes=20,
+                obs_features=eval_obs_features,
+                seed=920000,
+            )
             print(f"  Win Rate: {results['win_rate']*100:.1f}%")
 
         return
@@ -1194,6 +1664,8 @@ def main():
             n_envs=args.envs,
             save_dir=args.save_dir,
             tensorboard_log=args.tensorboard,
+            imitation_steps=args.imitation_steps,
+            imitation_epochs=args.imitation_epochs,
         )
 
         if target_achieved:
@@ -1207,6 +1679,8 @@ def main():
             n_envs=args.envs,
             save_dir=args.save_dir,
             tensorboard_log=args.tensorboard,
+            imitation_steps=args.imitation_steps,
+            imitation_epochs=args.imitation_epochs,
         )
 
 

@@ -8,11 +8,8 @@ import gymnasium as gym
 import numpy as np
 from typing import TYPE_CHECKING, Tuple, Dict, Any, Union
 
-# Fallback court aspect ratio (screen_width / screen_height) for the rare case
-# where the wrapped environment exposes no GameConfig. It matches the default
-# court of 960 x 720 pixels. See WinFocusedRewardWrapper.__init__ for why the
-# trajectory prediction needs this ratio.
-DEFAULT_COURT_ASPECT = 960.0 / 720.0
+from pong.game.physics import predict_intercept
+from pong.game.planner import estimate_opponent_miss_margin
 
 if TYPE_CHECKING:
     from pong.env.pong_headless import OpponentType
@@ -23,10 +20,10 @@ class WinFocusedRewardWrapper(gym.Wrapper):
     Reward wrapper focused on WINNING, not rallying.
 
     Offensive reward (paid ONCE, when the player returns the ball):
-    - Pressure reward: positive when the return heads where the opponent ISN'T
+    - Pressure reward: rewards the opponent speed required to reach the return
 
-    Defensive rewards (every step when ball moving toward player):
-    - Tracking reward: small positive when paddle is aligned with ball
+    Defensive rewards (when the ball moves toward the player):
+    - Tracking reward: rewards reducing predicted interception error
 
     Sparse rewards (on events):
     - +5 for scoring a point
@@ -56,7 +53,7 @@ class WinFocusedRewardWrapper(gym.Wrapper):
             point_reward: Reward for scoring a point
             win_bonus: Bonus reward for winning the game
             hit_reward: Reward for hitting the ball (0 by default)
-            tracking_reward: Per-step reward for good paddle positioning
+            tracking_reward: Scale for predicted interception-error reduction
             step_penalty: Per-step penalty to encourage faster games
             pressure_scale: Max reward for putting opponent under pressure
         """
@@ -69,26 +66,10 @@ class WinFocusedRewardWrapper(gym.Wrapper):
         self.step_penalty = step_penalty
         self.pressure_scale = pressure_scale
 
-        # The observation normalizes x by screen_width and y by screen_height,
-        # but divides BOTH velocity components by one shared max_speed. A flight
-        # time derived from normalized x therefore yields vertical travel in
-        # units of screen_width; converting it to units of screen_height needs
-        # the factor screen_width / screen_height. Resolve it once here so the
-        # per-step prediction stays cheap.
-        base_env = getattr(env, "unwrapped", env)
-        base_config = getattr(base_env, "config", None)
-        screen_width = getattr(base_config, "screen_width", 0)
-        screen_height = getattr(base_config, "screen_height", 0)
-        if screen_width > 0 and screen_height > 0:
-            self._court_aspect = float(screen_width) / float(screen_height)
-        else:
-            self._court_aspect = DEFAULT_COURT_ASPECT
-
-        # Track state for reward calculation
         self._prev_player_score = 0
         self._prev_opponent_score = 0
-        self._prev_ball_x = 0.5
-        self._ball_approaching = False  # Ball moving toward player
+        self._prev_hits = 0
+        self._prev_tracking_error = None
 
     def reset(self, **kwargs) -> Tuple[np.ndarray, Dict[str, Any]]:
         """Reset environment and tracking state."""
@@ -96,146 +77,105 @@ class WinFocusedRewardWrapper(gym.Wrapper):
 
         self._prev_player_score = 0
         self._prev_opponent_score = 0
-        self._prev_ball_x = obs[0] if len(obs) > 0 else 0.5
-        self._ball_approaching = False
+        self._prev_hits = info.get("hits", 0)
+        self._prev_tracking_error = None
 
         return obs, info
 
-    def _predict_ball_y_at_opponent(
-        self, ball_x: float, ball_y: float, ball_vx: float, ball_vy: float
-    ) -> float:
-        """
-        Predict ball's y-position when it reaches opponent's side (x=0).
+    def _player_intercept_error(self):
+        env = self.unwrapped
+        c = env.config
+        if env.ball_vx <= 0.1:
+            return None
+        target_x = env.player_x - c.paddle_width / 2 - c.ball_size / 2
+        predicted_y, _ = predict_intercept(
+            env.ball_x,
+            env.ball_y,
+            env.ball_vx,
+            env.ball_vy,
+            target_x,
+            c.offset + c.ball_size / 2,
+            c.screen_height - c.offset - c.ball_size / 2,
+        )
+        return abs(env.player_y - predicted_y) / c.screen_height
 
-        Uses simple reflection model for wall bounces.
-        All values are normalized [0, 1].
-
-        Args:
-            ball_x: Current ball x position (1 = player side, 0 = opponent side)
-            ball_y: Current ball y position
-            ball_vx: Ball x velocity (negative = moving toward opponent)
-            ball_vy: Ball y velocity
-
-        Returns:
-            Predicted y position at opponent's x, bounded [0, 1]
-        """
-        if ball_vx >= 0:
-            # Ball not moving toward opponent
-            return ball_y
-
-        # Time to reach opponent side (x = 0)
-        # ball_x + ball_vx * t = 0  =>  t = -ball_x / ball_vx
-        if abs(ball_vx) < 1e-6:
-            return ball_y
-
-        t = -ball_x / ball_vx
-
-        # Predicted y without bounces. The aspect factor converts the vertical
-        # travel, which the shared velocity scale expresses in units of
-        # screen_width, into units of screen_height (see __init__).
-        predicted_y = ball_y + ball_vy * t * self._court_aspect
-
-        # Apply wall bounces (reflect off top/bottom walls at y=0 and y=1)
-        # Use modular arithmetic with reflection
-        while predicted_y < 0 or predicted_y > 1:
-            if predicted_y < 0:
-                predicted_y = -predicted_y  # Reflect off bottom
-            if predicted_y > 1:
-                predicted_y = 2 - predicted_y  # Reflect off top
-
-        return np.clip(predicted_y, 0, 1)
+    def _shot_pressure(self) -> float:
+        env = self.unwrapped
+        c = env.config
+        target_x = env.opponent_x + c.paddle_width / 2 + c.ball_size / 2
+        predicted_y, arrival_time = predict_intercept(
+            env.ball_x,
+            env.ball_y,
+            env.ball_vx,
+            env.ball_vy,
+            target_x,
+            c.offset + c.ball_size / 2,
+            c.screen_height - c.offset - c.ball_size / 2,
+        )
+        if not np.isfinite(arrival_time) or arrival_time <= 0.0:
+            return 0.0
+        paddle_reach = (c.paddle_height + c.ball_size) / 2
+        distance = max(0.0, abs(predicted_y - env.opponent_y) - paddle_reach)
+        speed_multiplier, _ = env._get_opponent_config()
+        opponent_speed = c.base_paddle_speed * speed_multiplier
+        required_speed = distance / arrival_time
+        speed_pressure = float(np.clip(required_speed / opponent_speed, 0.0, 1.0))
+        miss_margin = estimate_opponent_miss_margin(env)
+        miss_pressure = float(np.clip(miss_margin / (c.screen_height * 0.1), 0.0, 1.0))
+        return max(speed_pressure, miss_pressure)
 
     def step(self, action: int) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
         """Take a step and compute reward with offensive focus."""
         obs, _, terminated, truncated, info = self.env.step(action)
 
-        # Extract observation components
-        # obs = [ball_x, ball_y, ball_vx, ball_vy, player_y, opponent_y, ball_dist, p_score, o_score]
-        ball_x = obs[0]  # Normalized [0, 1], 1 = player side
-        ball_y = obs[1]  # Normalized [0, 1]
-        ball_vx = obs[2]  # Normalized velocity
-        ball_vy = obs[3]  # Normalized velocity
-        player_y = obs[4]  # Normalized [0, 1]
-        opponent_y = obs[5]  # Normalized [0, 1]
-
         player_score = info.get("player_score", 0)
         opponent_score = info.get("opponent_score", 0)
-
-        reward = 0.0
-
-        # A point ends the current ball: the environment relaunches it before
-        # returning this observation, so a negative ball_vx on this step can be
-        # a fresh serve rather than a return the player played. Used below to
-        # withhold the pressure payment on such a step.
         scored_this_step = (
             player_score > self._prev_player_score
             or opponent_score > self._prev_opponent_score
         )
+        reward = 0.0
 
-        # === OFFENSIVE REWARDS ===
-        # Pressure is paid once per return, inside the hit branch below, instead
-        # of on every step the ball spends travelling toward the opponent.
-
-        # === DEFENSIVE REWARDS (when ball moving toward player) ===
-
-        # 1. Tracking reward: reward when paddle is vertically aligned with ball
-        #    Only when ball is approaching (ball_vx > 0 means moving toward player)
-        if ball_vx > 0:  # Ball approaching player
-            self._ball_approaching = True
-            # How well aligned is the paddle with the ball?
-            alignment = 1.0 - abs(
-                ball_y - player_y
-            )  # 1.0 = perfect, 0.0 = opposite ends
-            reward += self.tracking_reward * alignment
-
-        # 2. Hit reward: when ball was approaching and now moving away
-        #    This means we successfully hit it (DISABLED by default)
-        if self._ball_approaching and ball_vx < 0:
-            reward += self.hit_reward
-            self._ball_approaching = False
-
-            # Offensive pressure, paid ONCE per return: the ball has just left
-            # the player's paddle, so ball_vx, ball_y and opponent_y are the
-            # post-hit values and this prediction is the shot actually played.
-            # Withheld on a scoring step, where the negative ball_vx belongs to
-            # a fresh serve rather than to a shot the player hit.
-            if self.pressure_scale > 0 and not scored_this_step:
-                predicted_y = self._predict_ball_y_at_opponent(
-                    ball_x, ball_y, ball_vx, ball_vy
+        if obs[2] > 0 and not scored_this_step:
+            tracking_error = self._player_intercept_error()
+            if self._prev_tracking_error is not None and tracking_error is not None:
+                error_reduction = self._prev_tracking_error - tracking_error
+                reward += (
+                    self.tracking_reward
+                    * error_reduction
+                    / self.unwrapped.config.time_step
                 )
+            self._prev_tracking_error = tracking_error
+        else:
+            self._prev_tracking_error = None
 
-                # Distance from opponent paddle to predicted intersection
-                distance = abs(predicted_y - opponent_y)
-
-                # Normalize distance (max meaningful distance is 0.5 normalized)
-                normalized_distance = min(distance / 0.5, 1.0)
-
-                # Reward proportional to how far the opponent will be from the ball
-                reward += self.pressure_scale * normalized_distance
+        hits = info.get("hits", 0)
+        if hits > self._prev_hits:
+            reward += self.hit_reward
+            if self.pressure_scale > 0 and not scored_this_step:
+                reward += self.pressure_scale * self._shot_pressure()
 
         # === SPARSE REWARDS (on events) ===
 
-        # 3. Scoring rewards
         if player_score > self._prev_player_score:
             reward += self.point_reward
 
         if opponent_score > self._prev_opponent_score:
             reward -= self.point_reward
 
-        # 4. Game end bonuses
+        # Game end bonuses
         if terminated:
             if player_score > opponent_score:
                 reward += self.win_bonus
             elif opponent_score > player_score:
                 reward -= self.win_bonus
 
-        # 5. Step penalty (encourages faster games)
+        # Step penalty (encourages faster games)
         reward -= self.step_penalty
 
-        # Update tracking state
         self._prev_player_score = player_score
         self._prev_opponent_score = opponent_score
-        self._prev_ball_x = ball_x
+        self._prev_hits = hits
 
         return obs, reward, terminated, truncated, info
 
@@ -311,7 +251,9 @@ class EpisodeStatsWrapper(gym.Wrapper):
                 "length": self._episode_length,
                 "points_scored": self._points_scored,
                 "points_lost": self._points_lost,
-                "won": player_score > opponent_score,
+                "won": terminated and player_score > opponent_score,
+                "finished": terminated,
+                "leading": not terminated and player_score > opponent_score,
             }
 
         return obs, reward, terminated, truncated, info
@@ -358,6 +300,7 @@ def make_ppo_env(
         "normal_ai": OpponentType.NORMAL_AI,
         "reactive_ai": OpponentType.REACTIVE_AI,
         "expert_ai": OpponentType.EXPERT_AI,
+        "master_ai": OpponentType.MASTER_AI,
         "agent": OpponentType.AGENT,
     }
 

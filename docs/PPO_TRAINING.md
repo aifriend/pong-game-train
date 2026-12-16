@@ -98,11 +98,11 @@ Very low LR prevents catastrophic forgetting. Minimal hit reward keeps value fun
 - **Ball Speed**: 1.0x
 - **LR**: 3e-5, **Entropy**: 0.01
 - **Rewards**: hit=0.05, pressure=0.5, tracking=0.01
-- **Goal**: Challenge the strongest predictive opponent at full speed
-- **Target Win Rate**: 20%
-- **Mixed Training**: 4 EXPERT + 2 REACTIVE + 2 NORMAL environments
+- **Goal**: Win against the beatable master while learning to survive the predictive Expert
+- **Gate**: 60% completed-game win rate against MASTER_AI; Expert is evaluated separately as a defensive benchmark
+- **Mixed Training**: 2 EXPERT + 2 MASTER + 2 REACTIVE + 2 NORMAL environments
 
-The EXPERT_AI predicts wall-reflected intercepts throughout the ball's approach and chooses contact offsets that send returns away from the agent. REACTIVE_AI remains in the mix as a less forgiving tracking opponent with late prediction.
+The EXPERT_AI predicts wall-reflected intercepts throughout the ball's approach and chooses contact offsets that send returns away from the agent. MASTER_AI uses the same logic with configurable reaction delay, seeded prediction error, and speed so students can learn offense against a beatable predictive opponent.
 
 **Mixed-opponent training** prevents catastrophic forgetting by maintaining skill against easier opponents while learning to beat the hardest one.
 
@@ -113,6 +113,18 @@ A regression detection callback evaluates against SLOW_AI periodically:
 - Phases 4-5: every 25K steps (more sensitive to forgetting)
 
 If win rate drops below 50% against SLOW_AI, training stops immediately.
+
+## Exact-Physics Shot Planner
+
+`pong/game/planner.py` evaluates reachable contact offsets, paddle velocities, and counter-returns using the same interception, rebound, acceleration, and braking functions as gameplay. It caches one shot intent per incoming trajectory and is available through `PongHeadlessEnv.planned_action()` and `scripts/play_against_model.py --opponent planner`.
+
+The planner provides defensive demonstrations and an opponent miss-margin estimate for reward shaping. Its direct benchmark found no scoring sequence against perfect Expert, so MASTER_AI supplies configurable reaction delay, seeded prediction error, and speed for offensive learning.
+
+## League Self-Play
+
+`pong/league.py` samples scripted opponents, the planner, the v7 ensemble, and frozen student snapshots between episodes. `train_league` adds a new frozen student snapshot every 50K steps. Human-like master episodes randomize reaction delay to 5–12 frames, prediction error to 10–40 px, and speed to 70–95%, with independent reproducible league seeds.
+
+`pong/evaluation.py` provides separate training, validation, and final-test seed sets, contact and recovery metrics, action latency, and side-swapped head-to-head matches.
 
 ## Rewards (Graduated Offensive Focus)
 
@@ -125,13 +137,13 @@ The `WinFocusedRewardWrapper` provides **graduated reward shaping** that transit
 - Phase 4-5: +0.05 (prevents value function collapse)
 
 ### Offensive Reward (paid once, when the player returns the ball)
-- **Pressure shaping**: +1.0 → +0.5 (decaying) when the return heads where opponent ISN'T
-  - Paid ONCE per return, not on every step the ball travels toward the opponent
-  - Predicts ball y-intersection at opponent's x using wall-bounce reflection
-  - Rewards proportional to distance from opponent paddle
+- **Pressure shaping**: +1.0 → +0.5 (decaying) based on the opponent speed required to reach the return
+  - Paid ONCE per real paddle hit, not on flight steps or fresh serves
+  - Predicts the paddle-plane intersection and arrival time using wall-bounce reflection
+  - Accounts for paddle reach, opponent position, and available reaction time
 
 ### Defensive Rewards (when ball moving toward player)
-- **Tracking**: +0.02 → +0.01 when paddle is aligned with ball
+- **Tracking**: +0.02 → +0.01 scaled by the reduction in predicted interception error, rather than repeated payment for remaining aligned
 
 ### Sparse Rewards (on events)
 - Score a point: +5.0
@@ -142,7 +154,7 @@ The `WinFocusedRewardWrapper` provides **graduated reward shaping** that transit
 ### Penalties
 - Per step: -0.001 (encourages faster games)
 
-**Key design**: Hit rewards fade gradually so the agent always has *some* learning signal. Pressure shaping is strong (a perfectly placed return pays the full scale, 20% of the 5.0 point reward at 1.0) to overcome the sparse nature of scoring rewards.
+**Key design**: Hit rewards use the environment’s actual hit counter. Tracking shaping telescopes to positioning improvement instead of accumulating during long rallies, and pressure shaping is paid once per return.
 
 ## Opponent Configuration
 
@@ -153,6 +165,7 @@ The `WinFocusedRewardWrapper` provides **graduated reward shaping** that transit
 | MEDIUM_AI | 65% | 22px | Competent opponent |
 | NORMAL_AI | 70% | 20px | Fast and competitive |
 | REACTIVE_AI | 70% | 18px | Late ball trajectory prediction (last 30% of court) |
+| MASTER_AI | Configurable | 1px | Expert logic with reaction delay and seeded prediction error |
 | EXPERT_AI | 100% | 1px | Full wall prediction and attacking contact offsets |
 
 ### REACTIVE_AI Late Prediction
@@ -194,10 +207,10 @@ python scripts/train_ppo_curriculum.py --save-dir ./my_models/
 
 ```bash
 # Evaluate SB3 model
-python scripts/evaluate_agent.py --weights models/ppo_final.zip --episodes 50
+python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json --episodes 50
 
 # Evaluate against specific opponent
-python scripts/evaluate_agent.py --weights models/ppo_final.zip --opponent reactive_ai
+python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json --opponent reactive_ai
 ```
 
 ### Monitor Training
@@ -220,7 +233,7 @@ tensorboard --logdir ./tensorboard/
 | 5: Master | 300K | 3e-5 | ~8 min |
 | **Total** | **850K** | - | **~15 min** |
 
-*Base step budgets. Each phase has a 5x multiplier for max attempts. Times based on 8 parallel environments on M1 Mac and will vary with the larger network and collision checks.*
+*Base PPO step budgets. Each phase has a 5x multiplier for max attempts. The warm start adds 310K supervised states. Times are based on 8 parallel environments on M1 Mac and will vary with the larger network, imitation, and collision checks.*
 
 ### Win Rate Targets
 
@@ -230,7 +243,7 @@ tensorboard --logdir ./tensorboard/
 | BEGINNER_AI | 50%+ | After Phase 2 |
 | MEDIUM_AI | 40%+ | After Phase 3 |
 | NORMAL_AI | 30%+ | After Phase 4 |
-| EXPERT_AI | 20%+ | After Phase 5 |
+| MASTER_AI | 60%+ | After Phase 5; Expert is a separate survival benchmark |
 
 ### Historical PPO Results (Previous Physics)
 
@@ -264,10 +277,10 @@ pong/
 PPO(
     policy="MlpPolicy",
     learning_rate=3e-4,     # Phase 1: 3e-4 → Phase 5: 3e-5
-    n_steps=1024,
-    batch_size=128,
+    n_steps=2048,
+    batch_size=256,
     n_epochs=10,
-    gamma=0.99,
+    gamma=0.995,
     gae_lambda=0.95,
     clip_range=0.2,
     ent_coef=0.05,          # Phase 1: 0.05 → Phase 5: 0.01
@@ -294,19 +307,21 @@ WinFocusedRewardWrapper(
 - **Parallel Environments**: DummyVecEnv with 8 envs (default)
 - **Max Score**: 3 (first to 3; measured so games conclude in ~2,800 steps)
 - **Max Steps**: 5000 (prevents infinite episodes)
-- **Ball acceleration**: +25% horizontal speed per paddle hit, capped at 4x launch speed (classic Pong mechanic)
-- **Serve speed**: base 6.0 px/step; phase multipliers 0.6x → 1.0x scale it proportionally
-- **Phase 5**: Mixed-opponent DummyVecEnv (4 REACTIVE + 2 NORMAL + 2 MEDIUM)
+- **Ball acceleration**: +12% total speed per paddle hit, capped at 3x launch speed
+- **Rebounds**: retain 25% of incoming vertical momentum and add contact-angle and paddle-spin effects, with a 75° angle limit
+- **Serve speed**: base 360 px/second; phase multipliers 0.6x → 1.0x scale it proportionally
+- **Paddle motion**: 480 px/second maximum speed, 2400 px/second² acceleration, and 4800 px/second² braking; observations include both paddle velocities
+- **Headless timestep**: 1/60 second, with swept collisions; graphical motion uses elapsed time and collision substeps
+- **Observations**: 13 values by default—nine base values plus both paddle velocities, predicted interception height, and normalized arrival time
+- **Warm start**: 50K teacher demonstrations plus thirteen 20K-step DAgger rounds on student trajectories before PPO
+- **Phase 5**: Mixed-opponent DummyVecEnv (2 EXPERT + 2 MASTER + 2 REACTIVE + 2 NORMAL)
 
 ### Phase Gating
 
-Phase advancement uses **sampled-action evaluation** to ensure stable policy assessment:
-- 100 evaluation episodes per check, with sampled (stochastic) actions
-- Sampled, not greedy: against a deterministic scripted opponent, greedy play
-  falls into exact rally loops that run to the step cap (measured: 56/100 games
-  finish greedy at a noisy 31% win rate, versus 100/100 finishing at 68%)
-- 100 episodes give a standard error near 4.6 percentage points at a 30% win
-  rate, against 10.2 points with 20 episodes
+Phase advancement uses the same **greedy actions as interactive playback**:
+- 100 reproducible evaluation launches per check
+- Only completed wins count toward the target; capped games are reported separately as unfinished, leading, trailing, or drawn
+- Phase 5 gates completed wins against the beatable master; Expert measures defensive survival separately
 - Must hit target 2 consecutive times for early advancement
 - 5x step budget multiplier before giving up on a phase
 
@@ -342,8 +357,8 @@ This means the agent is forgetting basic skills while learning harder ones:
 
 EXPERT_AI is the hardest opponent because it combines full wall prediction with attacking shot placement:
 - Train against the mixed opponents in Phase 5 rather than Expert alone
-- Evaluate sampled and deterministic actions; deterministic policies can fall into rally loops
-- Treat the 20% target as a stretch goal, not a guarantee that PPO will match the scripted controller
+- Use greedy completed-game evaluation for promotion and playback parity
+- Measure Expert defensive survival, draws, and points conceded separately from the Master win gate
 
 ## RL Coach (NeoHorse-Jev-4B)
 

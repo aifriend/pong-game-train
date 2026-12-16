@@ -9,8 +9,9 @@ Controls:
     ESC / Close window - Quit
 
 Usage:
-    PYTHONPATH=. python scripts/play_against_model.py --weights models_v2/ppo_final.zip
-    PYTHONPATH=. python scripts/play_against_model.py --weights models_v2/ppo_final.zip --speed 0.8
+    PYTHONPATH=. python scripts/play_against_model.py
+    PYTHONPATH=. python scripts/play_against_model.py --speed 0.8
+    PYTHONPATH=. python scripts/play_against_model.py --weights models_v6/ppo_final.zip
 """
 
 import argparse
@@ -19,72 +20,25 @@ from pathlib import Path
 
 import numpy as np
 import pygame
-from stable_baselines3 import PPO
+from pong.ensemble import load_player
 
-from pong.env.pong_headless import PongHeadlessEnv, OpponentType, GameConfig
+from pong.env.pong_headless import (
+    SUPPORTED_OBS_FEATURES,
+    GameConfig,
+    OpponentType,
+    PongHeadlessEnv,
+)
+from pong.env.mirroring import build_mirrored_observation
 
 
 def build_mirrored_obs(env: PongHeadlessEnv) -> np.ndarray:
-    """
-    Build a mirrored observation so the PPO model (trained as right paddle)
-    can control the left paddle.
-
-    Flips horizontal positions/velocities and swaps player <-> opponent.
-    """
-    c = env.config
-    max_speed = c.base_ball_speed * c.ball_max_speed_mult
-
-    ball_x_norm = 1.0 - (env.ball_x / c.screen_width)  # flip horizontal
-    ball_y_norm = env.ball_y / c.screen_height
-    ball_vx_norm = np.clip(-env.ball_vx / max_speed, -1, 1)  # flip vx
-    ball_vy_norm = np.clip(env.ball_vy / max_speed, -1, 1)
-
-    # Swap: model sees opponent_y as "its paddle", player_y as "the other"
-    model_paddle_norm = env.opponent_y / c.screen_height
-    other_paddle_norm = env.player_y / c.screen_height
-
-    # Distance (symmetric, same either way)
-    dx = env.ball_x - env.opponent_x
-    dy = env.ball_y - env.opponent_y
-    max_dist = np.sqrt(c.screen_width**2 + c.screen_height**2)
-    dist_norm = np.clip(np.sqrt(dx**2 + dy**2) / max_dist, 0, 1)
-
-    # Swap scores: model's score = opponent_score, other = player_score
-    model_score_norm = env.opponent_score / c.max_score
-    other_score_norm = env.player_score / c.max_score
-
-    return np.array(
-        [
-            ball_x_norm,
-            ball_y_norm,
-            ball_vx_norm,
-            ball_vy_norm,
-            model_paddle_norm,
-            other_paddle_norm,
-            dist_norm,
-            model_score_norm,
-            other_score_norm,
-        ],
-        dtype=np.float32,
-    )
+    """Build a mirrored observation for backward-compatible script imports."""
+    return build_mirrored_observation(env)
 
 
 def apply_model_action(env: PongHeadlessEnv, action: int):
-    """Move opponent paddle based on model's action."""
-    c = env.config
-    previous_y = env.opponent_y
-    if action == 1:  # up
-        env.opponent_y -= c.base_paddle_speed
-    elif action == 2:  # down
-        env.opponent_y += c.base_paddle_speed
-
-    half = c.paddle_height / 2
-    env.opponent_y = np.clip(
-        env.opponent_y,
-        c.offset + half,
-        c.screen_height - c.offset - half,
-    )
-    env._opponent_vy = env.opponent_y - previous_y
+    """Set the model action applied by the next environment step."""
+    env.set_opponent_action(action)
 
 
 def main():
@@ -92,7 +46,7 @@ def main():
     parser.add_argument(
         "--weights",
         type=str,
-        default="models_v2/ppo_final.zip",
+        default="models_v7/confidence_ensemble.json",
         help="Path to PPO model .zip file",
     )
     parser.add_argument(
@@ -100,9 +54,16 @@ def main():
     )
     parser.add_argument(
         "--opponent",
-        choices=["model", "expert"],
+        choices=["model", "expert", "planner"],
         default="model",
         help="Use the trained model or the wall-predictive expert",
+    )
+    parser.add_argument(
+        "--obs-features",
+        nargs="+",
+        choices=SUPPORTED_OBS_FEATURES,
+        default=[],
+        help="Observation features used to train the model",
     )
     args = parser.parse_args()
 
@@ -112,22 +73,29 @@ def main():
         if not weights.exists() and not weights.with_suffix(".zip").exists():
             print(f"Model not found: {weights}")
             sys.exit(1)
-        model = PPO.load(str(weights))
+        model = load_player(str(weights))
         print(f"Loaded model: {weights}")
 
-    config = GameConfig()
+    obs_features = args.obs_features or getattr(model, "obs_features", [])
+    config = GameConfig(obs_features=tuple(obs_features))
     env = PongHeadlessEnv(
         render_mode="rgb_array",
         ball_speed_multiplier=args.speed,
         opponent_type=(
-            OpponentType.EXPERT_AI
-            if args.opponent == "expert"
-            else OpponentType.SLOW_AI
+            OpponentType.EXPERT_AI if args.opponent == "expert" else OpponentType.AGENT
         ),
+        agent_controlled_opponent=model is not None or args.opponent == "planner",
         config=config,
     )
-    if model is not None:
-        env._move_opponent = lambda: None
+    if (
+        model is not None
+        and model.observation_space.shape != env.observation_space.shape
+    ):
+        parser.error(
+            f"Model expects {model.observation_space.shape} but playback provides "
+            f"{env.observation_space.shape}; pass the model's training features "
+            "with --obs-features."
+        )
 
     pygame.init()
     screen = pygame.display.set_mode((config.screen_width, config.screen_height))
@@ -178,6 +146,8 @@ def main():
             mirrored_obs = build_mirrored_obs(env)
             model_action, _ = model.predict(mirrored_obs, deterministic=True)
             apply_model_action(env, int(model_action))
+        elif args.opponent == "planner":
+            apply_model_action(env, env.planned_action("opponent"))
 
         # --- Step environment ---
         obs, reward, terminated, truncated, info = env.step(human_action)

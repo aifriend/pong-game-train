@@ -18,8 +18,10 @@ from ..constants import (
     BALL_ACCELERATION,
     BALL_MAX_SPEED_MULTIPLIER,
     BALL_MAX_BOUNCE_ANGLE,
+    BALL_INCOMING_TANGENT_RETENTION,
     PADDLE_SPIN_ANGLE,
     PLAYER_MAX_SPEED,
+    FPS,
     SERVE_DELAY_MS,
     PONG_SOUND,
     SCORE_SOUND,
@@ -44,8 +46,8 @@ class Ball(Block):
         x_pos: int,
         y_pos: int,
         paddles: pygame.sprite.Group,
-        speed_x: int,
-        speed_y: int,
+        speed_x: float,
+        speed_y: float,
         size: int,
     ):
         super().__init__(path, x_pos, y_pos)
@@ -78,7 +80,7 @@ class Ball(Block):
             pass
 
     def _set_serve_velocity(self) -> None:
-        angle = math.radians(random.uniform(-35, 35))
+        angle = random.uniform(-0.5, 0.5)
         direction = random.choice((-1, 1))
         self.speed_x = direction * self.base_speed * math.cos(angle)
         self.speed_y = self.base_speed * math.sin(angle)
@@ -86,15 +88,21 @@ class Ball(Block):
     def _sync_position(self) -> None:
         self.rect.center = (round(self._x), round(self._y))
 
-    def update(self, game_manager) -> None:
-        """Update ball position and check collisions after the serve pause."""
+    def update(self, game_manager, dt: float = 1.0 / FPS) -> None:
+        """Advance with time-based substeps so rebounds are frame-rate independent."""
         if pygame.time.get_ticks() - self.score_time < SERVE_DELAY_MS:
             return
-        previous = self.rect.copy()
-        self._x += self.speed_x
-        self._y += self.speed_y
-        self._sync_position()
-        self.collisions(previous)
+        max_travel = max(abs(self.speed_x), abs(self.speed_y)) * dt
+        substeps = max(1, math.ceil(max_travel / max(self.rect.width / 2, 1.0)))
+        step_dt = dt / substeps
+        for _ in range(substeps):
+            previous = self.rect.copy()
+            self._x += self.speed_x * step_dt
+            self._y += self.speed_y * step_dt
+            self._sync_position()
+            self.collisions(previous)
+            if self.rect.right >= self.screen_width or self.rect.left <= 0:
+                break
 
     def collisions(self, previous: pygame.Rect) -> None:
         """Handle wall and front-face paddle collisions."""
@@ -154,6 +162,7 @@ class Ball(Block):
                 self.base_speed * BALL_MAX_SPEED_MULTIPLIER,
                 BALL_MAX_BOUNCE_ANGLE,
                 PADDLE_SPIN_ANGLE,
+                BALL_INCOMING_TANGENT_RETENTION,
             )
             if self.pong_sound:
                 self.pong_sound.play()

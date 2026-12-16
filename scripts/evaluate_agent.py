@@ -10,25 +10,37 @@ Master-Level Benchmarks:
 - medium_ai: >= 65% win rate
 - normal_ai: >= 55% win rate
 - reactive_ai: >= 50% win rate
-- expert_ai: >= 10% win rate
+- master_ai: >= 60% win rate
+- expert_ai: >= 80% of games avoid a completed defeat
 
 Usage:
-    python scripts/evaluate_agent.py --weights models/ppo_final.zip --episodes 20
+    python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json --episodes 20
 """
 
 import argparse
+import time
 import numpy as np
 import sys
 from pathlib import Path
-from typing import Dict, Tuple, Any
+from typing import Any, Dict, List, Optional, Tuple
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-from pong.env.pong_headless import PongHeadlessEnv, OpponentType
-from stable_baselines3 import PPO
+from pong.env.pong_headless import (
+    SUPPORTED_OBS_FEATURES,
+    OpponentType,
+    PongHeadlessEnv,
+)
+from pong.ensemble import load_player
+from pong.evaluation import (
+    EpisodeMetrics,
+    SEED_SETS,
+    evaluate_head_to_head,
+    evaluation_seed,
+)
 
 # Master-level benchmarks
 BENCHMARKS = {
@@ -37,31 +49,42 @@ BENCHMARKS = {
     OpponentType.MEDIUM_AI: 0.65,  # Between beginner and normal
     OpponentType.NORMAL_AI: 0.55,  # Phase 2 validation
     OpponentType.REACTIVE_AI: 0.50,  # Phase 3 validation
-    OpponentType.EXPERT_AI: 0.10,  # Elite wall-predictive opponent
+    OpponentType.MASTER_AI: 0.60,  # Beatable predictive master
 }
+
+DEFENSIVE_BENCHMARKS = {OpponentType.EXPERT_AI: 0.80}
+
+
+def benchmark_status(opponent_type: OpponentType, result: Dict[str, Any]):
+    if opponent_type in DEFENSIVE_BENCHMARKS:
+        return (
+            1.0 - result["losses"] / result["n_episodes"],
+            DEFENSIVE_BENCHMARKS[opponent_type],
+            "survival",
+        )
+    return result["win_rate"], BENCHMARKS[opponent_type], "win rate"
 
 
 def load_model(weights_path: str):
     """
-    Load Stable-Baselines3 model from .zip file.
+    Load a Stable-Baselines3 checkpoint or confidence-ensemble manifest.
 
     Args:
-        weights_path: Path to model file (.zip)
+        weights_path: Path to a PPO .zip or ensemble .json file
 
     Returns:
-        Loaded SB3 model
+        Loaded player with a PPO-compatible predict interface
     """
     path = Path(weights_path)
 
-    # Add .zip if not present
-    if path.suffix != ".zip":
+    if path.suffix not in (".zip", ".json"):
         path = Path(str(path) + ".zip")
 
     if not path.exists():
         raise FileNotFoundError(f"Model not found: {path}")
 
-    model = PPO.load(str(path))
-    print(f"✅ Loaded PPO model from {path}")
+    model = load_player(str(path))
+    print(f"✅ Loaded player from {path}")
     return model
 
 
@@ -70,7 +93,10 @@ def evaluate_against_opponent(
     opponent_type: OpponentType,
     n_episodes: int = 20,
     ball_speed: float = 1.0,
+    max_steps: int = 5000,
     verbose: bool = True,
+    obs_features: Optional[List[str]] = None,
+    seed: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Evaluate model against a specific opponent type.
@@ -80,7 +106,10 @@ def evaluate_against_opponent(
         opponent_type: Type of opponent to play against
         n_episodes: Number of evaluation episodes
         ball_speed: Ball speed multiplier
+        max_steps: Maximum simulation steps per episode
         verbose: Print progress
+        obs_features: Additional observation features used during training
+        seed: Optional first seed for reproducible launch sequences
 
     Returns:
         Dictionary with evaluation results
@@ -89,56 +118,58 @@ def evaluate_against_opponent(
         ball_speed_multiplier=ball_speed,
         opponent_type=opponent_type,
         agent_controlled_opponent=False,
+        max_steps=max_steps,
+        obs_features=obs_features,
     )
 
-    # A model trained with coach observation features (see docs/COACH.md) has
-    # a wider observation space than this default environment
     if model.observation_space.shape[0] != env.observation_space.shape[0]:
         raise ValueError(
             f"Model expects a {model.observation_space.shape[0]}-dim observation "
             f"but this environment provides {env.observation_space.shape[0]} dims. "
-            "Models trained with obs_features cannot be benchmarked here; "
-            "evaluate them via scripts/coach.py --obs-features instead."
+            "Pass --obs-features with the same features used during training."
         )
 
     wins = 0
     losses = 0
     draws = 0
-    completed = 0  # episodes where somebody actually reached max_score
-    completed_wins = 0
+    completed = 0
+    leading = 0
+    trailing = 0
     total_score_diff = 0
     total_rallies = 0
     rally_counts = []
+    metrics = EpisodeMetrics()
 
     for ep in range(n_episodes):
-        obs, info = env.reset()
+        obs, info = env.reset(seed=None if seed is None else seed + ep)
+        metrics.start_episode(info)
         done = False
         terminated = False
 
         while not done:
+            started = time.perf_counter_ns()
             action, _ = model.predict(obs, deterministic=True)
+            latency_ms = (time.perf_counter_ns() - started) / 1_000_000
             obs, reward, terminated, truncated, info = env.step(action)
+            metrics.record_step(info, latency_ms)
             done = terminated or truncated
 
         # Track results
         player_score = info.get("player_score", 0)
         opponent_score = info.get("opponent_score", 0)
 
-        # Three distinct outcomes by final score. The else branch used to call
-        # every non-win a loss, so a draw counted as a defeat.
-        if player_score > opponent_score:
-            wins += 1
-        elif opponent_score > player_score:
-            losses += 1
-        else:
-            draws += 1
-
-        # Only a terminated episode reached a real conclusion; hitting the step
-        # cap means nobody reached max_score.
         if terminated:
             completed += 1
             if player_score > opponent_score:
-                completed_wins += 1
+                wins += 1
+            else:
+                losses += 1
+        elif player_score > opponent_score:
+            leading += 1
+        elif opponent_score > player_score:
+            trailing += 1
+        else:
+            draws += 1
 
         total_score_diff += player_score - opponent_score
         avg_rally = info.get("avg_rally", 0)
@@ -146,7 +177,11 @@ def evaluate_against_opponent(
         rally_counts.append(avg_rally)
 
         if verbose:
-            if player_score > opponent_score:
+            if not terminated and player_score > opponent_score:
+                result = "LEAD"
+            elif not terminated and opponent_score > player_score:
+                result = "BEHIND"
+            elif player_score > opponent_score:
                 result = "WIN"
             elif opponent_score > player_score:
                 result = "LOSS"
@@ -165,17 +200,17 @@ def evaluate_against_opponent(
     rally_std = np.std(rally_counts) if rally_counts else 0
 
     return {
+        **metrics.summary(),
         "opponent": opponent_type.value,
         "n_episodes": n_episodes,
         "wins": wins,
         "losses": losses,
         "draws": draws,
         "unfinished": n_episodes - completed,
+        "leading": leading,
+        "trailing": trailing,
         "win_rate": win_rate,
-        # Win rate over the episodes that actually finished; None when none of
-        # them did. win_rate itself is unchanged so the benchmark exit codes
-        # keep their meaning.
-        "decided_win_rate": (completed_wins / completed) if completed else None,
+        "decided_win_rate": (wins / completed) if completed else None,
         "unfinished_rate": (n_episodes - completed) / n_episodes,
         "avg_score_diff": avg_score_diff,
         "avg_rally": avg_rally,
@@ -186,7 +221,10 @@ def evaluate_against_opponent(
 def run_full_evaluation(
     model,
     n_episodes: int = 20,
+    max_steps: int = 5000,
     verbose: bool = True,
+    obs_features: Optional[List[str]] = None,
+    seed: Optional[int] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], bool]:
     """
     Run full evaluation against all opponent types.
@@ -194,7 +232,10 @@ def run_full_evaluation(
     Args:
         model: Trained SB3 model
         n_episodes: Episodes per opponent
+        max_steps: Maximum simulation steps per episode
         verbose: Print progress
+        obs_features: Additional observation features used during training
+        seed: Optional first seed for reproducible launch sequences
 
     Returns:
         Tuple of (results_dict, passed_all_benchmarks)
@@ -203,32 +244,36 @@ def run_full_evaluation(
     all_passed = True
 
     opponents = [
-        (OpponentType.SLOW_AI, "Slow AI"),
-        (OpponentType.BEGINNER_AI, "Beginner AI"),
-        (OpponentType.MEDIUM_AI, "Medium AI"),
-        (OpponentType.NORMAL_AI, "Normal AI"),
-        (OpponentType.REACTIVE_AI, "Reactive AI"),
-        (OpponentType.EXPERT_AI, "Expert AI"),
+        (OpponentType.SLOW_AI, "Slow AI", 0.6),
+        (OpponentType.BEGINNER_AI, "Beginner AI", 0.7),
+        (OpponentType.MEDIUM_AI, "Medium AI", 0.8),
+        (OpponentType.NORMAL_AI, "Normal AI", 0.9),
+        (OpponentType.REACTIVE_AI, "Reactive AI", 1.0),
+        (OpponentType.MASTER_AI, "Master AI", 1.0),
+        (OpponentType.EXPERT_AI, "Expert AI", 1.0),
     ]
 
     print("\n" + "=" * 60)
     print("🎯 PONG AI EVALUATION SUITE")
     print("=" * 60)
 
-    for opponent_type, name in opponents:
+    for opponent_type, name, ball_speed in opponents:
         print(f"\n📊 Evaluating vs {name}...")
 
         result = evaluate_against_opponent(
             model,
             opponent_type,
             n_episodes,
+            ball_speed=ball_speed,
+            max_steps=max_steps,
             verbose=verbose,
+            obs_features=obs_features,
+            seed=seed,
         )
         results[opponent_type.value] = result
 
-        # Check benchmark
-        benchmark = BENCHMARKS.get(opponent_type, 0.5)
-        passed = result["win_rate"] >= benchmark
+        metric, benchmark, metric_name = benchmark_status(opponent_type, result)
+        passed = metric >= benchmark
 
         if not passed:
             all_passed = False
@@ -236,26 +281,36 @@ def run_full_evaluation(
         status = "✅ PASS" if passed else "❌ FAIL"
         print(f"\n  Results vs {name}:")
         print(
-            f"    Win Rate: {result['win_rate']*100:.1f}% (benchmark: {benchmark*100:.0f}%) {status}"
+            f"    {metric_name.title()}: {metric*100:.1f}% "
+            f"(benchmark: {benchmark*100:.0f}%) {status}"
         )
         print(
             f"    Record: {result['wins']}W-{result['losses']}L-{result['draws']}D, {result['unfinished']} unfinished"
         )
         print(f"    Avg Score Diff: {result['avg_score_diff']:+.1f}")
         print(f"    Avg Rally: {result['avg_rally']:.1f} (σ={result['rally_std']:.2f})")
+        first_contact = result["first_contact_rate"]
+        recovery = result["recovery_rate"]
+        if first_contact is not None:
+            print(f"    First Contact: {first_contact*100:.1f}%")
+        if recovery is not None:
+            print(f"    Next-point Recovery: {recovery*100:.1f}%")
+        if result["p95_action_ms"] is not None:
+            print(f"    p95 Action Latency: {result['p95_action_ms']:.2f} ms")
 
     # Print summary
     print("\n" + "=" * 60)
     print("📋 EVALUATION SUMMARY")
     print("=" * 60)
 
-    for opponent_type, name in opponents:
+    for opponent_type, name, ball_speed in opponents:
         result = results[opponent_type.value]
-        benchmark = BENCHMARKS.get(opponent_type, 0.5)
-        passed = result["win_rate"] >= benchmark
+        metric, benchmark, metric_name = benchmark_status(opponent_type, result)
+        passed = metric >= benchmark
         status = "✅" if passed else "❌"
         print(
-            f"  {status} {name}: {result['win_rate']*100:.1f}% (need {benchmark*100:.0f}%)"
+            f"  {status} {name}: {metric*100:.1f}% {metric_name} "
+            f"(need {benchmark*100:.0f}%)"
         )
 
     print("\n" + "-" * 60)
@@ -275,14 +330,20 @@ def main():
     parser.add_argument(
         "--weights",
         type=str,
-        default="models/ppo_final.zip",
-        help="Path to model file (.zip)",
+        default="models_v7/confidence_ensemble.json",
+        help="Path to a PPO .zip or ensemble .json player",
     )
     parser.add_argument(
         "--episodes",
         type=int,
         default=20,
         help="Number of episodes per opponent",
+    )
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=5000,
+        help="Maximum simulation steps per episode (default: 5000)",
     )
     parser.add_argument(
         "--quiet",
@@ -299,9 +360,35 @@ def main():
             "medium_ai",
             "normal_ai",
             "reactive_ai",
+            "master_ai",
             "expert_ai",
         ],
         help="Evaluate against specific opponent only",
+    )
+    parser.add_argument(
+        "--obs-features",
+        nargs="+",
+        choices=SUPPORTED_OBS_FEATURES,
+        default=[],
+        help="Observation features used to train the model",
+    )
+    parser.add_argument(
+        "--head-to-head",
+        type=str,
+        default=None,
+        help="Baseline PPO .zip or ensemble .json for a side-swapped match",
+    )
+    parser.add_argument(
+        "--seed-set",
+        choices=list(SEED_SETS),
+        default="validation",
+        help="Named evaluation seed split (ignored when --seed is provided)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Explicit first seed, overriding --seed-set",
     )
     args = parser.parse_args()
 
@@ -320,6 +407,28 @@ def main():
         print(f"❌ Error loading model: {e}")
         return 1
 
+    obs_features = args.obs_features or getattr(model, "obs_features", [])
+    seed = evaluation_seed(args.seed_set, 0, args.seed)
+
+    if args.head_to_head:
+        baseline = load_model(args.head_to_head)
+        result = evaluate_head_to_head(
+            model,
+            baseline,
+            n_episodes=args.episodes,
+            seed=seed,
+            obs_features=obs_features,
+            max_steps=args.max_steps,
+        )
+        print(
+            f"Head-to-head: {result['wins']}W-{result['losses']}L-"
+            f"{result['draws']}D, {result['unfinished']} unfinished"
+        )
+        print(f"  Completed win rate: {result['win_rate']*100:.1f}%")
+        print(f"  Avg score diff: {result['avg_score_diff']:+.2f}")
+        print(f"  Candidate p95 latency: {result['candidate_p95_action_ms']:.2f} ms")
+        return 0 if result["win_rate"] >= 0.60 else 1
+
     # Single opponent evaluation
     if args.opponent:
         opponent_mapping = {
@@ -328,6 +437,7 @@ def main():
             "medium_ai": OpponentType.MEDIUM_AI,
             "normal_ai": OpponentType.NORMAL_AI,
             "reactive_ai": OpponentType.REACTIVE_AI,
+            "master_ai": OpponentType.MASTER_AI,
             "expert_ai": OpponentType.EXPERT_AI,
         }
         opponent_type = opponent_mapping[args.opponent]
@@ -337,15 +447,19 @@ def main():
             model,
             opponent_type,
             n_episodes=args.episodes,
+            max_steps=args.max_steps,
             verbose=not args.quiet,
+            obs_features=obs_features,
+            seed=seed,
         )
 
-        benchmark = BENCHMARKS.get(opponent_type, 0.5)
-        passed = result["win_rate"] >= benchmark
+        metric, benchmark, metric_name = benchmark_status(opponent_type, result)
+        passed = metric >= benchmark
         status = "✅ PASS" if passed else "❌ FAIL"
 
         print(
-            f"\n  Win Rate: {result['win_rate']*100:.1f}% (benchmark: {benchmark*100:.0f}%) {status}"
+            f"\n  {metric_name.title()}: {metric*100:.1f}% "
+            f"(benchmark: {benchmark*100:.0f}%) {status}"
         )
         print(
             f"  Record: {result['wins']}W-{result['losses']}L-{result['draws']}D, {result['unfinished']} unfinished"
@@ -357,7 +471,10 @@ def main():
     results, passed = run_full_evaluation(
         model,
         n_episodes=args.episodes,
+        max_steps=args.max_steps,
         verbose=not args.quiet,
+        obs_features=obs_features,
+        seed=args.seed,
     )
 
     # Return exit code based on benchmark results

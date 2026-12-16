@@ -3,8 +3,13 @@
 from typing import Tuple
 
 from .block import Block
-from .physics import predict_intercept
-from ..constants import PLAYER_MAX_SPEED
+from .physics import advance_paddle, paddle_tracking_direction, predict_intercept
+from ..constants import (
+    FPS,
+    PLAYER_ACCELERATION,
+    PLAYER_DECELERATION,
+    PLAYER_MAX_SPEED,
+)
 
 
 class Opponent(Block):
@@ -26,7 +31,7 @@ class Opponent(Block):
         offset: int,
         x_pos: int,
         y_pos: int,
-        speed: int,
+        speed: float,
         manual_control: bool = False,
         difficulty: str = "expert",
     ):
@@ -38,14 +43,25 @@ class Opponent(Block):
         speed_multiplier, self.dead_zone = self.DIFFICULTIES[difficulty]
         self.difficulty = difficulty
         self.speed = PLAYER_MAX_SPEED * speed_multiplier
+        self.acceleration = PLAYER_ACCELERATION * speed_multiplier
+        self.deceleration = PLAYER_DECELERATION * speed_multiplier
         self.movement = 0
         self.velocity = 0.0
         self.manual_control = manual_control
+        self._y = float(self.rect.centery)
 
     def screen_constrain(self) -> None:
-        """Keep the paddle within screen bounds."""
-        self.rect.top = max(self.rect.top, self.offset)
-        self.rect.bottom = min(self.rect.bottom, self.screen_height - self.offset)
+        """Keep the paddle within screen bounds and stop inward boundary motion."""
+        half_height = self.rect.height / 2
+        minimum = self.offset + half_height
+        maximum = self.screen_height - self.offset - half_height
+        constrained = max(minimum, min(maximum, self._y))
+        if (constrained == minimum and self.velocity < 0) or (
+            constrained == maximum and self.velocity > 0
+        ):
+            self.velocity = 0.0
+        self._y = constrained
+        self.rect.centery = round(self._y)
 
     def _target_y(self, ball) -> float:
         if ball.speed_x >= 0:
@@ -80,15 +96,30 @@ class Opponent(Block):
             target_y -= contact_offset * self.rect.height / 2
         return target_y
 
-    def update(self, ball_group) -> None:
-        """Move toward a wall-reflected intercept instead of chasing the ball."""
-        previous_y = self.rect.y
+    def update(self, ball_group, dt: float = 1.0 / FPS) -> None:
+        """Move toward the target with the same momentum model as the player."""
         if self.manual_control:
-            self.rect.y += self.movement
+            direction = max(-1, min(1, self.movement))
         else:
             ball = ball_group.sprite
-            difference = self._target_y(ball) - self.rect.centery
-            if abs(difference) > self.dead_zone:
-                self.rect.y += round(max(-self.speed, min(self.speed, difference)))
-        self.screen_constrain()
-        self.velocity = self.rect.y - previous_y
+            direction = paddle_tracking_direction(
+                self._y,
+                self.velocity,
+                self._target_y(ball),
+                self.deceleration,
+                self.dead_zone,
+            )
+
+        half_height = self.rect.height / 2
+        self._y, self.velocity = advance_paddle(
+            self._y,
+            self.velocity,
+            direction,
+            self.offset + half_height,
+            self.screen_height - self.offset - half_height,
+            self.speed,
+            self.acceleration,
+            self.deceleration,
+            dt,
+        )
+        self.rect.centery = round(self._y)

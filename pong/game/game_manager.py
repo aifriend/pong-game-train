@@ -9,6 +9,7 @@ from ..constants import (
     FONT_PATH,
     FONT_SIZE_BASIC,
     FONT_SIZE_SCORE,
+    FPS,
     OPPONENT_SCORE_X_MULTIPLIER,
     PLAYER_SCORE_X_MULTIPLIER,
     SCORE_RESOLUTION,
@@ -62,15 +63,13 @@ class GameManager:
         except (FileNotFoundError, pygame.error):
             self.score_font = pygame.font.Font(FALLBACK_FONT, FONT_SIZE_SCORE)
 
-    def run_game(self) -> None:
-        """Run one frame of the game."""
-        # Drawing the game objects
+    def run_game(self, dt: float = 1.0 / FPS) -> None:
+        """Run one frame using elapsed time in seconds."""
         self.paddle_group.draw(self.screen)
         self.ball_group.draw(self.screen)
 
-        # Updating the game objects
-        self.paddle_group.update(self.ball_group)
-        self.ball_group.update(self)
+        self.paddle_group.update(self.ball_group, dt)
+        self.ball_group.update(self, dt)
         self.check_score()
         self.draw_score()
 

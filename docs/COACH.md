@@ -74,15 +74,17 @@ Overridable keys per phase (`train_ppo_curriculum.py --overrides`):
 | --- | --- |
 | Reward shaping | `hit_reward`, `tracking_reward`, `pressure_scale`, `step_penalty` |
 | Hyperparameters | `learning_rate`, `ent_coef`, `n_steps`, `batch_size`, `clip_range` |
-| Observation design | `obs_features`: `paddle_velocity`, `intercept_y`, `relative_offset` |
+| Observation design | `obs_features`: `paddle_velocity`, `opponent_velocity`, `intercept_y`, `time_to_intercept`, `relative_offset` |
 | Curriculum | `timesteps`, `ball_speed` |
 
 `n_steps`/`batch_size`/`clip_range` only take effect when a phase creates a new
 model; a model resumed from a previous phase keeps its original values.
 
-**Observation features change the observation shape.** Enabling one restarts
-training from a fresh model — earlier checkpoints cannot be resumed. The coach
-warns about this in every proposal that touches `obs_features`.
+**Observation features change the observation shape.** After enabling one, start
+from Phase 1 with a fresh model; earlier checkpoints cannot be resumed. The coach
+warns about this in every proposal that touches `obs_features`. New curriculum
+runs enable `paddle_velocity`, `opponent_velocity`, `intercept_y`, and
+`time_to_intercept` by default, producing 13 observations.
 
 ## Reading a proposal
 

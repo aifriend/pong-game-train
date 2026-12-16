@@ -1,7 +1,13 @@
-"""Player-controlled paddle."""
+"""Player-controlled paddle with momentum-based movement."""
 
-from ..constants import PLAYER_ACCELERATION, PLAYER_DECELERATION, PLAYER_MAX_SPEED
+from ..constants import (
+    FPS,
+    PLAYER_ACCELERATION,
+    PLAYER_DECELERATION,
+    PLAYER_MAX_SPEED,
+)
 from .block import Block
+from .physics import advance_paddle
 
 
 class Player(Block):
@@ -14,7 +20,7 @@ class Player(Block):
         offset: int,
         x_pos: int,
         y_pos: int,
-        speed: int,
+        speed: float,
         acceleration: float = PLAYER_ACCELERATION,
         deceleration: float = PLAYER_DECELERATION,
         max_speed: float = PLAYER_MAX_SPEED,
@@ -26,55 +32,44 @@ class Player(Block):
         self.acceleration = acceleration
         self.deceleration = deceleration
         self.max_speed = max_speed
-        self.velocity = 0.0  # Current velocity (gradual)
-        self.input_direction = 0  # -1 = up, 0 = none, 1 = down
-        self.movement = 0  # Keep for backward compatibility
+        self.velocity = 0.0
+        self.input_direction = 0
+        self.movement = 0
+        self._y = float(self.rect.centery)
 
     def screen_constrain(self) -> None:
-        """Keep the paddle within screen bounds."""
-        if self.rect.top <= self.offset:
-            self.rect.top = self.offset
-            # Stop velocity if trying to move up
-            if self.velocity < 0:
-                self.velocity = 0
-        if self.rect.bottom >= self.screen_height - self.offset:
-            self.rect.bottom = self.screen_height - self.offset
-            # Stop velocity if trying to move down
-            if self.velocity > 0:
-                self.velocity = 0
+        """Keep the paddle within screen bounds and stop inward boundary motion."""
+        half_height = self.rect.height / 2
+        minimum = self.offset + half_height
+        maximum = self.screen_height - self.offset - half_height
+        constrained = max(minimum, min(maximum, self._y))
+        if (constrained == minimum and self.velocity < 0) or (
+            constrained == maximum and self.velocity > 0
+        ):
+            self.velocity = 0.0
+        self._y = constrained
+        self.rect.centery = round(self._y)
 
     def _is_at_boundary(self) -> tuple[bool, bool]:
-        """Check if paddle is at top or bottom boundary.
+        """Check if paddle is at top or bottom boundary."""
+        half_height = self.rect.height / 2
+        return (
+            self._y <= self.offset + half_height,
+            self._y >= self.screen_height - self.offset - half_height,
+        )
 
-        Returns:
-            Tuple of (at_top, at_bottom)
-        """
-        at_top = self.rect.top <= self.offset
-        at_bottom = self.rect.bottom >= self.screen_height - self.offset
-        return at_top, at_bottom
-
-    def update(self, ball_group) -> None:
-        """Update player position with acceleration."""
-        at_top, at_bottom = self._is_at_boundary()
-
-        if self.input_direction != 0:
-            # Prevent acceleration if trying to move into a boundary
-            if (self.input_direction == -1 and at_top) or (
-                self.input_direction == 1 and at_bottom
-            ):
-                # At boundary and trying to move into it - stop velocity
-                self.velocity = 0
-            else:
-                # Accelerate in the input direction
-                self.velocity += self.input_direction * self.acceleration
-                # Clamp to max speed
-                self.velocity = max(-self.max_speed, min(self.max_speed, self.velocity))
-        else:
-            # Decelerate when no input
-            if self.velocity > 0:
-                self.velocity = max(0, self.velocity - self.deceleration)
-            elif self.velocity < 0:
-                self.velocity = min(0, self.velocity + self.deceleration)
-
-        self.rect.y += self.velocity
-        self.screen_constrain()
+    def update(self, ball_group, dt: float = 1.0 / FPS) -> None:
+        """Update position using acceleration, braking, and subpixel motion."""
+        half_height = self.rect.height / 2
+        self._y, self.velocity = advance_paddle(
+            self._y,
+            self.velocity,
+            self.input_direction,
+            self.offset + half_height,
+            self.screen_height - self.offset - half_height,
+            self.max_speed,
+            self.acceleration,
+            self.deceleration,
+            dt,
+        )
+        self.rect.centery = round(self._y)

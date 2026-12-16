@@ -26,7 +26,7 @@ from pong.game.game_object import GameObject
 from pong.game.opponent import Opponent
 
 
-def create_game(difficulty: str, ball_speed: int = Ball.LOW_SPEED):
+def create_game(difficulty: str, ball_speed: float = Ball.LOW_SPEED):
     return GameObject.get_game_object(
         screen_size=SCREEN_SIZE,
         offset=OFFSET,
@@ -56,6 +56,7 @@ def main() -> None:
 
     print("Controls: UP/DOWN or W/S to move, Shift+S for a fast reset, ESC to quit.")
     running = True
+    dt = 1.0 / FPS
     while running:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -87,9 +88,9 @@ def main() -> None:
                     player.input_direction = 0
 
         game_manager.background()
-        game_manager.run_game()
+        game_manager.run_game(dt)
         pygame.display.update()
-        clock.tick(FPS)
+        dt = clock.tick(FPS) / 1000.0
 
     pygame.quit()
 

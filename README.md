@@ -29,6 +29,7 @@ A production-ready reinforcement learning environment for training AI agents to 
 | 🚀 **Headless Training** | Pure Python, no pygame required - 10x faster |
 | 🎯 **Win-Focused Rewards** | Agent learns to score, not just rally |
 | 🧠 **PPO Algorithm** | Stable-Baselines3 PPO optimized for sparse rewards |
+| **League Self-Play** | Frozen student snapshots, planner opponents, and human-like reaction variation |
 | 📊 **5-Phase Curriculum** | Progressive difficulty: Easy → Beginner → Medium → Competitive → Master |
 | ⚡ **Parallel Training** | 8 environments running simultaneously |
 | 💾 **Auto Checkpoints** | Models saved throughout training |
@@ -92,10 +93,10 @@ uv run python scripts/train_ppo_curriculum.py
 
 ```bash
 # Full evaluation against all opponents
-uv run python scripts/evaluate_agent.py --weights models/ppo_final.zip
+uv run python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json
 
 # Test against specific opponent
-uv run python scripts/evaluate_agent.py --weights models/ppo_final.zip --opponent reactive_ai
+uv run python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json --opponent reactive_ai
 ```
 
 ### Monitor Training
@@ -113,7 +114,7 @@ tensorboard --logdir ./tensorboard/
 
 ### 5-Phase Curriculum
 
-The agent progresses through 5 phases with graduated hit rewards and decaying hyperparameters. New models use a 256×256 policy network, longer rollouts, and a 0.995 discount factor.
+The agent progresses through 5 phases with graduated hit rewards and decaying hyperparameters. New models use a 256×256 policy network, longer rollouts, a 0.995 discount factor, and 13 observations including paddle velocities, predicted interception height, and arrival time.
 
 | Phase | Opponent | Ball Speed | Steps | Target WR | LR | Hit Reward |
 |-------|----------|------------|-------|-----------|----|------------|
@@ -121,9 +122,9 @@ The agent progresses through 5 phases with graduated hit rewards and decaying hy
 | **2: Beginner** | BEGINNER_AI (55%) | 0.7x | 100K | 50% | 2.5e-4 | 0.3 |
 | **3: Medium** | MEDIUM_AI (65%) | 0.8x | 150K | 40% | 1.5e-4 | 0.1 |
 | **4: Competitive** | NORMAL_AI (70%) | 0.9x | 200K | 30% | 5e-5 | 0.05 |
-| **5: Master** | EXPERT_AI (full prediction) | 1.0x | 300K | 20% | 3e-5 | 0.05 |
+| **5: Master** | Mixed Expert + Master + Reactive + Normal (Master gate) | 1.0x | 300K | 60% | 3e-5 | 0.05 |
 
-**Total: 850,000 base steps**. Phase 5 mixes 4 EXPERT, 2 REACTIVE, and 2 NORMAL environments to combine challenge with skill retention. Existing checkpoints remain loadable; new physics mean they should be re-evaluated before further training.
+**Total: 850,000 base steps**. Phase 5 mixes 2 EXPERT, 2 MASTER, 2 REACTIVE, and 2 NORMAL environments to combine defense, offense, and skill retention. Legacy nine-observation checkpoints remain loadable for evaluation; the velocity-aware curriculum requires a fresh Phase 1 model.
 
 **Anti-regression**: Training automatically stops if the agent regresses on easy opponents (catastrophic forgetting detection).
 
@@ -136,14 +137,27 @@ The agent progresses through 5 phases with graduated hit rewards and decaying hy
 | Win game | +10 | Ultimate goal |
 | Lose game | -10 | Strong negative signal |
 | Hit ball | +0.5 → +0.05 | Graduated: bootstraps motor skills, then fades |
-| Pressure opponent | +1.0 → +0.5 | Offensive shot placement shaping |
+| Pressure opponent | +1.0 → +0.5 | Rewards opponent travel speed required by the shot |
 | Per step | -0.001 | Faster games |
 
-**Key**: Hit rewards fade gradually across phases. Pressure shaping is paid once per return, not per step.
+**Key**: Hit rewards use the engine’s real hit counter. Tracking rewards only reductions in predicted interception error, while pressure shaping is paid once per return and accounts for arrival time.
 
 ---
 
 ## 📊 Evaluation
+
+### Current Confidence Ensemble Results
+
+The default `models_v7/confidence_ensemble.json` selects the highest-confidence action from generalist, offensive, and defensive PPO policies. Results below use greedy actions and 50 fresh seeded games per opponent. Survival means the share without a completed defeat.
+
+| Opponent | Completed win rate | Survival | Avg score diff |
+|----------|-------------------:|---------:|---------------:|
+| SLOW_AI | 84% | 98% | +2.58 |
+| BEGINNER_AI | 96% | 100% | +2.86 |
+| MEDIUM_AI | 96% | 100% | +2.86 |
+| NORMAL_AI | 100% | 100% | +2.86 |
+| REACTIVE_AI | 100% | 100% | +2.70 |
+| EXPERT_AI | 0% | 92% | −0.52 |
 
 ### Historical PPO Results
 
@@ -160,7 +174,7 @@ These results came from the previous physics and are not benchmarks for the upgr
 ### Example Evaluation
 
 ```bash
-$ uv run python scripts/evaluate_agent.py --weights models/ppo_final.zip --episodes 30
+$ uv run python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json --episodes 30
 ```
 
 ---
@@ -169,19 +183,21 @@ $ uv run python scripts/evaluate_agent.py --weights models/ppo_final.zip --episo
 
 ### Physics and Controls
 
-- Swept collisions prevent fast balls from tunneling through paddles.
-- Contact position sets the rebound angle; paddle motion adds bounded spin.
+- Paddles accelerate, brake, and reverse with momentum; automated paddles brake before their targets.
+- Ball and paddle motion use elapsed time, with collision substeps in graphical play and swept collisions in headless training.
+- Rebounds retain 25% of incoming vertical momentum, then add contact-angle and bounded paddle-spin effects.
 - Ball speed increases per return but remains capped, including its vertical component.
 - Serves use playable random angles and a short pause in the graphical game.
+- `PongHeadlessEnv.planned_action()` evaluates reachable contact offsets and counter-returns with the exact physics. Try it with `uv run python scripts/play_against_model.py --opponent planner`.
 - Use **UP/DOWN** or **W/S** to move. Run `uv run pong --difficulty normal` for an easier opponent.
 
-### Observation Space (9 dimensions, normalized)
+### Base Observation Space (9 dimensions, normalized)
 
 ```
 [ball_x, ball_y, ball_vx, ball_vy, player_y, opponent_y, ball_dist, player_score, opp_score]
 ```
 
-All values normalized to [-1, 1] or [0, 1] for stable neural network training. Optional paddle-velocity, intercept, and relative-offset features can extend this vector for newly trained models.
+All values are normalized to [-1, 1] or [0, 1]. Optional paddle-velocity, opponent-velocity, intercept-height, intercept-time, and relative-offset features can extend this vector. The curriculum enables both velocity and intercept features by default, producing 13 observations. New models are warm-started from predictive-teacher demonstrations and student-trajectory labels before PPO fine-tuning.
 
 ### Action Space
 
@@ -198,6 +214,7 @@ All values normalized to [-1, 1] or [0, 1] for stable neural network training. O
 | MEDIUM_AI | 65% | 22px | Competent opponent |
 | NORMAL_AI | 70% | 20px | Fast and competitive |
 | REACTIVE_AI | 70% | 18px | Late ball trajectory prediction (last 30% of court) |
+| MASTER_AI | Configurable | 1px | Expert logic with reaction delay and seeded prediction error |
 | EXPERT_AI | 100% | 1px | Full wall prediction and attacking shot placement |
 
 ---
@@ -269,7 +286,7 @@ env = make_ppo_env(
 ### Load and Use Trained Model
 
 ```python
-from stable_baselines3 import PPO
+from pong.ensemble import load_player
 import gymnasium as gym
 from pong.env.pong_headless import register_headless_env
 
@@ -277,7 +294,7 @@ from pong.env.pong_headless import register_headless_env
 register_headless_env()
 
 # Load model
-model = PPO.load("models/ppo_final.zip")
+model = load_player("models_v7/confidence_ensemble.json")
 
 # Play episode
 env = gym.make("PongHeadless-v0")

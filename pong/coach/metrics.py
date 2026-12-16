@@ -101,12 +101,13 @@ def collect_evaluation(
     obs_features: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run a fresh evaluation of a saved model against the scripted opponents."""
-    from stable_baselines3 import PPO
-
+    from pong.ensemble import load_player
     from pong.env.pong_headless import OpponentType
     from scripts.train_ppo_curriculum import evaluate_model
 
-    model = PPO.load(str(model_path))
+    model = load_player(str(model_path))
+    if obs_features is None:
+        obs_features = getattr(model, "obs_features", [])
     expected_dim = 9 + len(obs_features or [])
     model_dim = model.observation_space.shape[0]
     if model_dim != expected_dim:
@@ -128,9 +129,10 @@ def collect_evaluation(
             model,
             opponent,
             n_episodes=n_episodes,
-            deterministic=False,
+            deterministic=True,
             verbose=False,
             obs_features=obs_features,
+            seed=920000,
         )
         results[opponent.value] = {
             "win_rate": result["win_rate"],
@@ -159,7 +161,7 @@ def current_config_snapshot() -> dict[int, dict[str, Any]]:
     # PPO constructor knobs are not part of CURRICULUM_PHASES; the trainer
     # falls back to these defaults. Snapshot the effective values so the coach
     # can reason about (and adjust) them too.
-    ppo_defaults = {"n_steps": 1024, "batch_size": 128, "clip_range": 0.2}
+    ppo_defaults = {"n_steps": 2048, "batch_size": 256, "clip_range": 0.2}
 
     snapshot = {}
     for phase, config in CURRICULUM_PHASES.items():
@@ -191,7 +193,7 @@ def collect_metrics(
 
     if model_path is not None:
         path = Path(model_path)
-        if path.suffix != ".zip":
+        if path.suffix not in (".zip", ".json"):
             path = Path(str(path) + ".zip")
         if path.exists():
             metrics["model"] = str(path)
@@ -238,7 +240,7 @@ def build_state_text(metrics: dict[str, Any], phase: int) -> str:
 
     evaluation = metrics.get("evaluation")
     if evaluation:
-        lines += ["", "Fresh evaluation against scripted opponents (sampled actions):"]
+        lines += ["", "Fresh greedy evaluation against scripted opponents:"]
         for opponent, result in evaluation.items():
             lines.append(
                 f"  vs {opponent}: {result['win_rate']*100:.0f}% win, "

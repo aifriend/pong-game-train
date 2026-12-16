@@ -331,8 +331,8 @@ def test_config_snapshot_includes_ppo_defaults():
     snapshot = current_config_snapshot()
     # These live as trainer defaults, not in CURRICULUM_PHASES, but the coach
     # must see them to be able to adjust them
-    assert snapshot[1]["n_steps"] == 1024
-    assert snapshot[1]["batch_size"] == 128
+    assert snapshot[1]["n_steps"] == 2048
+    assert snapshot[1]["batch_size"] == 256
     assert snapshot[1]["clip_range"] == pytest.approx(0.2)
 
 

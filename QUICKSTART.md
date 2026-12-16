@@ -30,7 +30,7 @@ uv run python scripts/train_ppo_curriculum.py
 
 ```bash
 # Test your trained agent
-uv run python scripts/evaluate_agent.py --weights models/ppo_final.zip
+uv run python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json
 ```
 
 ---
@@ -105,10 +105,10 @@ uv run python scripts/train_ppo_curriculum.py --envs 16
 # === Evaluation ===
 
 # Full benchmark
-uv run python scripts/evaluate_agent.py --weights models/ppo_final.zip
+uv run python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json
 
 # Specific opponent
-uv run python scripts/evaluate_agent.py --weights models/ppo_final.zip --opponent normal_ai
+uv run python scripts/evaluate_agent.py --weights models_v7/confidence_ensemble.json --opponent normal_ai
 
 # === Monitoring ===
 

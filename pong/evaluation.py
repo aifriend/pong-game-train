@@ -1,7 +1,6 @@
 """Reusable gameplay metrics and side-swapped player evaluation."""
 
 import time
-from typing import Optional
 
 import numpy as np
 
@@ -15,9 +14,7 @@ SEED_SETS = {
 }
 
 
-def evaluation_seed(
-    seed_set: str, episode: int, base_seed: Optional[int] = None
-) -> int:
+def evaluation_seed(seed_set: str, episode: int, base_seed: int | None = None) -> int:
     """Return a deterministic launch seed from a named split or explicit base."""
     if base_seed is not None:
         return base_seed + episode
@@ -100,7 +97,7 @@ def evaluate_head_to_head(
     baseline,
     n_episodes: int = 100,
     seed: int = 1_400_000,
-    obs_features: Optional[list] = None,
+    obs_features: list | None = None,
     ball_speed: float = 1.0,
     max_steps: int = 5000,
 ) -> dict:

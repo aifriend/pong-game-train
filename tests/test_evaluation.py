@@ -3,10 +3,10 @@
 import numpy as np
 
 from pong.env.mirroring import build_mirrored_observation
-from pong.env.pong_headless import GameConfig, OpponentType, PongHeadlessEnv
+from pong.env.pong_headless import GameConfig, PongHeadlessEnv
 from pong.evaluation import (
-    EpisodeMetrics,
     SEED_SETS,
+    EpisodeMetrics,
     evaluate_head_to_head,
     evaluation_seed,
 )

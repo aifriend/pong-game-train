@@ -1,7 +1,8 @@
 """Base class for game objects."""
 
-import pygame
 from pathlib import Path
+
+import pygame
 
 
 class Block(pygame.sprite.Sprite):

@@ -1,7 +1,5 @@
 """League and human-like opponent variation built on the headless environment."""
 
-from typing import Optional
-
 from pong.env.mirroring import build_mirrored_observation
 from pong.env.pong_headless import OpponentType, PongHeadlessEnv
 
@@ -11,8 +9,8 @@ class LeagueEnv(PongHeadlessEnv):
 
     def __init__(
         self,
-        players: Optional[dict] = None,
-        scripted_opponents: Optional[list] = None,
+        players: dict | None = None,
+        scripted_opponents: list | None = None,
         humanlike: bool = False,
         league_seed: int = 0,
         **kwargs,

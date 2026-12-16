@@ -7,9 +7,9 @@ answers with probabilities, derived diff) so a human can review before applying.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from pong.coach.engine import get_backend
 from pong.coach.metrics import build_state_text, metrics_snapshot
@@ -23,7 +23,7 @@ from pong.coach.questions import (
 INT_KNOBS = {"n_steps", "batch_size"}
 
 
-def _adjust_value(key: str, old: float, adjustment: str) -> Optional[float]:
+def _adjust_value(key: str, old: float, adjustment: str) -> float | None:
     """Apply a bounded adjustment to a knob value. None means no change."""
     multiplier = ADJUSTMENT_MULTIPLIERS.get(adjustment)
     if multiplier is None or old is None:
@@ -58,16 +58,16 @@ def _adjust_value(key: str, old: float, adjustment: str) -> Optional[float]:
 
 
 def derive_changes(
-    answers: Dict[str, Any],
+    answers: dict[str, Any],
     phase: int,
-    phase_config: Dict[str, Any],
-) -> Dict[str, Any]:
+    phase_config: dict[str, Any],
+) -> dict[str, Any]:
     """
     Translate the model's answers into concrete overrides for `phase`.
 
     Returns {"overrides": {...}, "changes": [...], "warnings": [...]}.
     """
-    overrides: Dict[str, Any] = {}
+    overrides: dict[str, Any] = {}
     changes = []
     warnings = []
 
@@ -133,11 +133,11 @@ def derive_changes(
 
 def run_proposal(
     backend_name: str,
-    metrics: Dict[str, Any],
-    phase: Optional[int] = None,
-    model_dir: Optional[str] = None,
+    metrics: dict[str, Any],
+    phase: int | None = None,
+    model_dir: str | None = None,
     out_dir: Path = Path("coach/proposals"),
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Run one coaching session and write the proposal JSON.
 
@@ -182,7 +182,7 @@ def run_proposal(
     derived = derive_changes(answers, phase, phase_config)
 
     proposal = {
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "backend": backend.name,
         "phase": phase,
         "state": state,
@@ -203,7 +203,7 @@ def run_proposal(
     return proposal
 
 
-def format_proposal(proposal: Dict[str, Any]) -> str:
+def format_proposal(proposal: dict[str, Any]) -> str:
     """Human-readable rendering of a proposal for review."""
     lines = [
         f"Coach proposal ({proposal['backend']}) for phase {proposal['phase']}",

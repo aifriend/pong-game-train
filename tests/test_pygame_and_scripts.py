@@ -143,6 +143,7 @@ def test_expert_benchmark_measures_defensive_survival():
 
 def test_evaluators_share_default_step_cap():
     import inspect
+
     from scripts.train_ppo_curriculum import evaluate_model
 
     standalone_default = (

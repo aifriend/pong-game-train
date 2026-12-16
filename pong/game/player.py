@@ -1,15 +1,13 @@
 """Player-controlled paddle with momentum-based movement."""
 
-from typing import Tuple
-
-from .block import Block
-from .physics import advance_paddle
 from ..constants import (
     FPS,
     PLAYER_ACCELERATION,
     PLAYER_DECELERATION,
     PLAYER_MAX_SPEED,
 )
+from .block import Block
+from .physics import advance_paddle
 
 
 class Player(Block):
@@ -18,7 +16,7 @@ class Player(Block):
     def __init__(
         self,
         path: str,
-        screen_size: Tuple[int, int],
+        screen_size: tuple[int, int],
         offset: int,
         x_pos: int,
         y_pos: int,
@@ -52,7 +50,7 @@ class Player(Block):
         self._y = constrained
         self.rect.centery = round(self._y)
 
-    def _is_at_boundary(self) -> Tuple[bool, bool]:
+    def _is_at_boundary(self) -> tuple[bool, bool]:
         """Check if paddle is at top or bottom boundary."""
         half_height = self.rect.height / 2
         return (

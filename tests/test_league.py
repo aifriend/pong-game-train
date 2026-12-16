@@ -76,6 +76,7 @@ def test_humanlike_master_is_reproducible_and_bounded():
 
 def test_league_training_adds_frozen_snapshot(tmp_path):
     from stable_baselines3 import PPO
+
     from scripts.train_ppo_curriculum import create_league_vec_env, train_league
 
     class Player:

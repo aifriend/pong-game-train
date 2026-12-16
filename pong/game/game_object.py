@@ -1,13 +1,12 @@
 """Factory for creating game objects."""
 
 import pygame
-from typing import Tuple
 
+from ..constants import BALL_IMAGE, PADDLE_IMAGE
 from .ball import Ball
 from .game_manager import GameManager
 from .opponent import Opponent
 from .player import Player
-from ..constants import PADDLE_IMAGE, BALL_IMAGE
 
 
 class GameObject:
@@ -15,7 +14,7 @@ class GameObject:
 
     @staticmethod
     def get_game_object(
-        screen_size: Tuple[int, int],
+        screen_size: tuple[int, int],
         offset: int,
         screen_width: int,
         screen_height: int,
@@ -24,7 +23,7 @@ class GameObject:
         opponent_manual_control: bool = False,
         headless: bool = False,
         opponent_difficulty: str = "expert",
-    ) -> Tuple[GameManager, Player, Opponent]:
+    ) -> tuple[GameManager, Player, Opponent]:
         """
         Create and return all game objects.
 

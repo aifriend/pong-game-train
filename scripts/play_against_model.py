@@ -20,15 +20,15 @@ from pathlib import Path
 
 import numpy as np
 import pygame
-from pong.ensemble import load_player
 
+from pong.ensemble import load_player
+from pong.env.mirroring import build_mirrored_observation
 from pong.env.pong_headless import (
     SUPPORTED_OBS_FEATURES,
     GameConfig,
     OpponentType,
     PongHeadlessEnv,
 )
-from pong.env.mirroring import build_mirrored_observation
 
 
 def build_mirrored_obs(env: PongHeadlessEnv) -> np.ndarray:

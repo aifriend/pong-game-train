@@ -1,15 +1,13 @@
 """Predictive AI-controlled opponent paddle."""
 
-from typing import Tuple
-
-from .block import Block
-from .physics import advance_paddle, paddle_tracking_direction, predict_intercept
 from ..constants import (
     FPS,
     PLAYER_ACCELERATION,
     PLAYER_DECELERATION,
     PLAYER_MAX_SPEED,
 )
+from .block import Block
+from .physics import advance_paddle, paddle_tracking_direction, predict_intercept
 
 
 class Opponent(Block):
@@ -27,7 +25,7 @@ class Opponent(Block):
     def __init__(
         self,
         path: str,
-        screen_size: Tuple[int, int],
+        screen_size: tuple[int, int],
         offset: int,
         x_pos: int,
         y_pos: int,

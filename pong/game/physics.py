@@ -1,7 +1,6 @@
 """Shared, frame-independent Pong trajectory and rebound calculations."""
 
 import math
-from typing import Tuple
 
 
 def reflect_position(value: float, minimum: float, maximum: float) -> float:
@@ -23,7 +22,7 @@ def predict_intercept(
     target_x: float,
     min_y: float,
     max_y: float,
-) -> Tuple[float, float]:
+) -> tuple[float, float]:
     """Return the wall-reflected y position and time at a vertical plane."""
     if abs(ball_vx) < 1e-9:
         return ball_y, math.inf
@@ -44,7 +43,7 @@ def advance_paddle(
     acceleration: float,
     deceleration: float,
     dt: float,
-) -> Tuple[float, float]:
+) -> tuple[float, float]:
     """Advance one paddle with acceleration, braking, and boundary contact."""
     if dt <= 0.0:
         return position, velocity
@@ -106,7 +105,7 @@ def bounce_velocity(
     max_bounce_angle: float,
     paddle_spin_angle: float,
     incoming_tangent_retention: float = 0.25,
-) -> Tuple[float, float]:
+) -> tuple[float, float]:
     """Return a rebound combining incoming momentum, contact, and paddle spin."""
     speed = min(
         math.hypot(ball_vx, ball_vy) * (1.0 + acceleration),

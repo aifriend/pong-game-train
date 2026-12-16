@@ -27,13 +27,13 @@ Usage:
     python scripts/train_ppo_curriculum.py [--phase 1|2|3|4|5]
 """
 
-import os
-import sys
 import argparse
 import json
+import os
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional, Tuple
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
@@ -43,23 +43,22 @@ if str(project_root) not in sys.path:
 import gymnasium as gym
 import numpy as np
 from stable_baselines3 import PPO
-from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.callbacks import (
     BaseCallback,
-    EvalCallback,
-    CheckpointCallback,
     CallbackList,
+    CheckpointCallback,
+    EvalCallback,
 )
 from stable_baselines3.common.monitor import Monitor
-from stable_baselines3.common.vec_env import SubprocVecEnv, DummyVecEnv
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
+from pong.ensemble import load_player
 from pong.env.pong_headless import (
     SUPPORTED_OBS_FEATURES,
     OpponentType,
     PongHeadlessEnv,
 )
-from pong.env.wrappers import WinFocusedRewardWrapper, EpisodeStatsWrapper
-from pong.ensemble import load_player
+from pong.env.wrappers import EpisodeStatsWrapper, WinFocusedRewardWrapper
 from pong.evaluation import EpisodeMetrics
 from pong.league import LeagueEnv
 
@@ -228,7 +227,7 @@ def apply_overrides(overrides: dict) -> list:
         try:
             phase = int(phase_str)
         except (TypeError, ValueError):
-            raise ValueError(f"Invalid phase key in overrides: {phase_str!r}")
+            raise ValueError(f"Invalid phase key in overrides: {phase_str!r}") from None
         if phase not in CURRICULUM_PHASES:
             raise ValueError(f"Overrides target unknown phase {phase}")
 
@@ -360,7 +359,7 @@ class RegressionDetectionCallback(BaseCallback):
         n_eval_episodes: int = 10,
         phase: int = 1,
         verbose: int = 0,
-        obs_features: Optional[list] = None,
+        obs_features: list | None = None,
     ):
         super().__init__(verbose)
         self.check_freq = check_freq
@@ -414,7 +413,7 @@ def make_ppo_env(
     tracking_reward: float = 0.01,
     pressure_scale: float = 0.0,
     step_penalty: float = 0.0,
-    obs_features: Optional[list] = None,
+    obs_features: list | None = None,
 ) -> gym.Env:
     """
     Create a single Pong environment for PPO training.
@@ -469,7 +468,7 @@ def create_vec_env(
     tracking_reward: float = 0.01,
     pressure_scale: float = 0.0,
     step_penalty: float = 0.0,
-    obs_features: Optional[list] = None,
+    obs_features: list | None = None,
 ) -> SubprocVecEnv:
     """
     Create vectorized environments for parallel training.
@@ -521,7 +520,7 @@ def create_mixed_vec_env(
     tracking_reward: float = 0.01,
     pressure_scale: float = 0.08,
     step_penalty: float = 0.001,
-    obs_features: Optional[list] = None,
+    obs_features: list | None = None,
 ) -> DummyVecEnv:
     """
     Create vectorized environments with mixed opponents.
@@ -587,7 +586,7 @@ def create_league_vec_env(
     tracking_reward: float = 0.01,
     pressure_scale: float = 0.5,
     step_penalty: float = 0.001,
-    obs_features: Optional[list] = None,
+    obs_features: list | None = None,
     league_seed: int = 0,
 ) -> DummyVecEnv:
     """Create reward-wrapped league environments with frozen opponents."""
@@ -674,7 +673,7 @@ def create_eval_vec_env(
     tracking_reward: float = 0.01,
     pressure_scale: float = 0.0,
     step_penalty: float = 0.0,
-    obs_features: Optional[list] = None,
+    obs_features: list | None = None,
 ) -> "SubprocVecEnv | DummyVecEnv":
     """Create evaluation VecEnv matching the training VecEnv type."""
 
@@ -699,7 +698,7 @@ def create_eval_vec_env(
 
 def pretrain_with_expert(
     model: PPO,
-    obs_features: Optional[list] = None,
+    obs_features: list | None = None,
     total_steps: int = 50_000,
     epochs: int = 20,
     batch_size: int = 1024,
@@ -708,8 +707,8 @@ def pretrain_with_expert(
     dagger_rounds: int = 13,
     dagger_steps: int = 20_000,
     dagger_epochs: int = 10,
-    opponent_settings: Optional[list] = None,
-    teacher_action: Optional[Callable] = None,
+    opponent_settings: list | None = None,
+    teacher_action: Callable | None = None,
     critical_state_weight: float = 2.0,
 ) -> dict:
     """Imitate the predictive controller across teacher and student trajectories."""
@@ -929,7 +928,7 @@ def pretrain_with_expert(
                     (predicted_np[mask] == expected_np[mask]).sum()
                 )
                 group_totals[group] += int(mask.sum())
-    for group, lr in zip(optimizer.param_groups, previous_lrs):
+    for group, lr in zip(optimizer.param_groups, previous_lrs, strict=True):
         group["lr"] = lr
 
     model.obs_features = list(obs_features or [])
@@ -965,7 +964,7 @@ def pretrain_with_expert(
 
 def train_phase(
     phase: int,
-    model: Optional[PPO] = None,
+    model: PPO | None = None,
     n_envs: int = 8,
     save_dir: str = "./models/",
     tensorboard_log: str = "./tensorboard/",
@@ -973,7 +972,7 @@ def train_phase(
     max_timesteps_multiplier: float = 5.0,
     imitation_steps: int = 50_000,
     imitation_epochs: int = 20,
-) -> Tuple[PPO, bool]:
+) -> tuple[PPO, bool]:
     """
     Train one phase of the curriculum until win rate target is met.
 
@@ -1275,7 +1274,7 @@ def train_phase(
         f"\nPhase {phase} complete: {elapsed/60:.1f} min, {total_timesteps_trained:,} steps"
     )
     if not target_achieved:
-        print(f"  Note: Target not achieved")
+        print("  Note: Target not achieved")
 
     # Save phase model
     phase_model_path = os.path.join(save_dir, f"ppo_phase{phase}_final")
@@ -1298,8 +1297,8 @@ def evaluate_model(
     n_episodes: int = 20,
     deterministic: bool = True,
     verbose: bool = True,
-    obs_features: Optional[list] = None,
-    seed: Optional[int] = None,
+    obs_features: list | None = None,
+    seed: int | None = None,
 ) -> dict:
     """
     Evaluate model against specified opponent.
@@ -1481,7 +1480,7 @@ def run_full_curriculum(
         if require_target and not target_achieved:
             print(f"\n{'='*50}")
             print(f"STOPPED AT PHASE {phase}")
-            print(f"Target not achieved after max steps.")
+            print("Target not achieved after max steps.")
             print(f"{'='*50}")
             break
 
@@ -1489,7 +1488,7 @@ def run_full_curriculum(
 
     print(f"\n{'='*50}")
     if final_phase_completed == NUM_PHASES:
-        print(f"CURRICULUM COMPLETE")
+        print("CURRICULUM COMPLETE")
     else:
         print(f"TRAINING ENDED (Phase {final_phase_completed})")
     print(f"Total time: {total_time/60:.1f} minutes")

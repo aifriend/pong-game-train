@@ -18,26 +18,27 @@ Usage:
 """
 
 import argparse
-import time
-import numpy as np
 import sys
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
+
+import numpy as np
 
 # Add project root to path
 project_root = Path(__file__).parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
+from pong.ensemble import load_player
 from pong.env.pong_headless import (
     SUPPORTED_OBS_FEATURES,
     OpponentType,
     PongHeadlessEnv,
 )
-from pong.ensemble import load_player
 from pong.evaluation import (
-    EpisodeMetrics,
     SEED_SETS,
+    EpisodeMetrics,
     evaluate_head_to_head,
     evaluation_seed,
 )
@@ -55,7 +56,7 @@ BENCHMARKS = {
 DEFENSIVE_BENCHMARKS = {OpponentType.EXPERT_AI: 0.80}
 
 
-def benchmark_status(opponent_type: OpponentType, result: Dict[str, Any]):
+def benchmark_status(opponent_type: OpponentType, result: dict[str, Any]):
     if opponent_type in DEFENSIVE_BENCHMARKS:
         return (
             1.0 - result["losses"] / result["n_episodes"],
@@ -95,9 +96,9 @@ def evaluate_against_opponent(
     ball_speed: float = 1.0,
     max_steps: int = 5000,
     verbose: bool = True,
-    obs_features: Optional[List[str]] = None,
-    seed: Optional[int] = None,
-) -> Dict[str, Any]:
+    obs_features: list[str] | None = None,
+    seed: int | None = None,
+) -> dict[str, Any]:
     """
     Evaluate model against a specific opponent type.
 
@@ -223,9 +224,9 @@ def run_full_evaluation(
     n_episodes: int = 20,
     max_steps: int = 5000,
     verbose: bool = True,
-    obs_features: Optional[List[str]] = None,
-    seed: Optional[int] = None,
-) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+    obs_features: list[str] | None = None,
+    seed: int | None = None,
+) -> tuple[dict[str, dict[str, Any]], bool]:
     """
     Run full evaluation against all opponent types.
 
@@ -303,7 +304,7 @@ def run_full_evaluation(
     print("📋 EVALUATION SUMMARY")
     print("=" * 60)
 
-    for opponent_type, name, ball_speed in opponents:
+    for opponent_type, name, _ball_speed in opponents:
         result = results[opponent_type.value]
         metric, benchmark, metric_name = benchmark_status(opponent_type, result)
         passed = metric >= benchmark

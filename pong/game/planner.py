@@ -1,7 +1,6 @@
 """Event-driven Pong shot planning using the shared game physics."""
 
 from dataclasses import dataclass
-from typing import Any, Optional, Tuple
 
 import numpy as np
 
@@ -61,7 +60,7 @@ def reachable_envelope(
     max_speed: float,
     acceleration: float,
     deceleration: float,
-) -> Tuple[float, float]:
+) -> tuple[float, float]:
     """Estimate the reachable paddle-center interval at a future time."""
     lower = _integrate_extreme(
         position, velocity, -1, duration, max_speed, acceleration, deceleration
@@ -86,7 +85,7 @@ def _tracking_arrival(
     acceleration: float,
     deceleration: float,
     dt: float,
-) -> Tuple[float, float]:
+) -> tuple[float, float]:
     elapsed = 0.0
     while elapsed < duration - 1e-9:
         step = min(dt, duration - elapsed)
@@ -112,7 +111,7 @@ def _outside_distance(value: float, lower: float, upper: float, margin: float) -
     return max(lower - margin - value, value - upper - margin, 0.0)
 
 
-def _motion(env, paddle: str) -> Tuple[float, float, float, float]:
+def _motion(env, paddle: str) -> tuple[float, float, float, float]:
     c = env.config
     if paddle == "opponent":
         multiplier, dead_zone = env._get_opponent_config()
@@ -125,7 +124,7 @@ def _motion(env, paddle: str) -> Tuple[float, float, float, float]:
     return c.base_paddle_speed, c.paddle_acceleration, c.paddle_deceleration, 1.0
 
 
-def _state(env, paddle: str) -> Tuple[float, float, float, float]:
+def _state(env, paddle: str) -> tuple[float, float, float, float]:
     c = env.config
     if paddle == "player":
         return (
@@ -194,7 +193,7 @@ def estimate_opponent_miss_margin(env, paddle: str = "player") -> float:
 
 def plan_shot(
     env, paddle: str = "player", time_penalty: float = 0.0
-) -> Optional[ShotPlan]:
+) -> ShotPlan | None:
     """Choose a reachable return by simulating attack and counter-attack."""
     if paddle not in ("player", "opponent"):
         raise ValueError("paddle must be 'player' or 'opponent'")
